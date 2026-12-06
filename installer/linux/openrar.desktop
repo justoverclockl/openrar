@@ -1,0 +1,20 @@
+[Desktop Entry]
+Type=Application
+Name=OpenRar
+GenericName=Archive Manager
+GenericName[it]=Gestore di archivi
+Comment=Open, extract and create ZIP, 7Z, RAR and TAR archives
+Comment[it]=Apri, estrai e crea archivi ZIP, 7Z, RAR e TAR
+Exec=openrar %F
+Icon=openrar
+Terminal=false
+Categories=Utility;Archiving;Compression;
+Keywords=zip;rar;7z;tar;archive;extract;compress;
+MimeType=application/zip;application/x-7z-compressed;application/vnd.rar;application/x-rar;application/x-rar-compressed;application/x-tar;application/x-compressed-tar;application/gzip;application/x-gzip;
+StartupWMClass=openrar
+Actions=ExtractHere;
+
+[Desktop Action ExtractHere]
+Name=Extract here
+Name[it]=Estrai qui
+Exec=openrar --extract-here %f

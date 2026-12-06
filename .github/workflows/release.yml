@@ -1,0 +1,121 @@
+name: Build and release
+
+# A tag like v1.0.1 builds the installers for Windows, macOS and Ubuntu
+# and publishes them on the Releases page. Pushes to main only check the build.
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Version
+        id: v
+        shell: bash
+        run: echo "version=$(grep -m1 '^version' Cargo.toml | cut -d '"' -f2)" >> "$GITHUB_OUTPUT"
+      - name: Test
+        run: cargo test --release
+      - name: Build
+        run: cargo build --release
+      - name: Install NSIS
+        shell: pwsh
+        run: |
+          if (-not (Test-Path "C:\Program Files (x86)\NSIS\makensis.exe")) { choco install nsis -y --no-progress }
+      - name: Installer
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force dist | Out-Null
+          & "C:\Program Files (x86)\NSIS\makensis.exe" /V2 "/DVERSION=${{ steps.v.outputs.version }}" installer\windows\openrar.nsi
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          Compress-Archive -Path target\release\openrar.exe, LICENSE -DestinationPath "dist\OpenRar-${{ steps.v.outputs.version }}-windows-x64-portable.zip"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          path: dist/*
+
+  macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+      - uses: Swatinem/rust-cache@v2
+      - name: Test
+        run: cargo test --release
+      - name: App and DMG
+        run: |
+          VERSION=$(grep -m1 '^version' Cargo.toml | cut -d '"' -f2)
+          bash installer/macos/make-dmg.sh "$VERSION"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos
+          path: dist/*
+
+  ubuntu:
+    # The oldest supported runner, so the package also works on older Ubuntu releases.
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: System libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libgtk-3-dev libxkbcommon-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libgl1-mesa-dev
+      - name: Test
+        run: cargo test --release
+      - name: Build
+        run: cargo build --release
+      - name: Debian package
+        run: |
+          cargo install cargo-deb --locked
+          mkdir -p dist
+          VERSION=$(grep -m1 '^version' Cargo.toml | cut -d '"' -f2)
+          cargo deb --no-build --output "dist/openrar_${VERSION}_amd64.deb"
+          tar -czf "dist/OpenRar-${VERSION}-linux-x64.tar.gz" -C target/release openrar -C ../.. LICENSE installer/linux/openrar.desktop assets/icon.png
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ubuntu
+          path: dist/*
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [windows, macos, ubuntu]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Checksums
+        run: cd dist && sha256sum * > SHA256SUMS.txt
+      - uses: softprops/action-gh-release@v2
+        with:
+          name: OpenRar ${{ github.ref_name }}
+          generate_release_notes: true
+          files: dist/*
+          body: |
+            ## Download
+
+            | Sistema | File |
+            |---|---|
+            | **Windows 10/11** (64 bit) | `OpenRar-…-windows-x64-setup.exe` (installer) oppure `…-portable.zip` |
+            | **macOS 11+** (Apple Silicon e Intel) | `OpenRar-…-macos-universal.dmg` |
+            | **Ubuntu / Debian** | `openrar_…_amd64.deb` (`sudo apt install ./openrar_…_amd64.deb`) |
+            | **Altre distribuzioni Linux** | `OpenRar-…-linux-x64.tar.gz` |
+
+            Su macOS l'app non è firmata da Apple: la prima volta aprila con clic destro → **Apri**.

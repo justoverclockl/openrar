@@ -1,0 +1,23 @@
+{
+  "version": 1,
+  "values": [
+    {"name": "default_compression_level", "group": "profile", "value": 3, "unit": "level (0-5)", "source": "FUN_14015b13c: Method default 3, read at 0x14015cfd0"},
+    {"name": "default_dictionary_size", "group": "profile", "value": 32, "unit": "MB", "source": "FUN_14015b13c: DictSizeKB default 0x8000 KB at 0x14015d147"},
+    {"name": "legacy_lz_dictionary_size", "group": "profile", "value": 4, "unit": "MB", "source": "FUN_14015b13c: DictSizeLZ default 0x400000 at 0x14015d04f"},
+    {"name": "solid_default", "group": "profile", "value": false, "unit": "bool", "source": "FUN_14015b13c: Solid default 0"},
+    {"name": "test_after_default", "group": "profile", "value": false, "unit": "bool", "source": "FUN_14015b13c: Test default 0"},
+    {"name": "overwrite_default", "group": "profile", "value": "ask", "unit": "mode", "source": "FUN_14015b13c: Overwrite default 0 (ask before overwriting)"},
+    {"name": "recovery_record_size", "group": "profile", "value": 1000, "unit": "unknown", "source": "FUN_14015b13c: RecSize default 1000", "estimated": true},
+    {"name": "level_count", "group": "levels", "value": 6, "unit": "levels", "source": "string table at 0x1403694be (store, fastest, fast, normal, good, best)"},
+    {"name": "zip_deflate_levels", "group": "levels", "value": "0,1,3,6,8,9", "unit": "deflate level per UI level", "source": "OpenRar mapping of the 6 levels at 0x1403694be", "estimated": true},
+    {"name": "lzma2_presets", "group": "levels", "value": "0,1,3,5,7,9", "unit": "LZMA2 preset per UI level", "source": "OpenRar mapping of the 6 levels at 0x1403694be", "estimated": true},
+    {"name": "gzip_levels", "group": "levels", "value": "0,1,3,6,8,9", "unit": "gzip level per UI level", "source": "OpenRar mapping of the 6 levels at 0x1403694be", "estimated": true},
+    {"name": "dictionary_min", "group": "dictionary", "value": 1, "unit": "MB", "source": "FUN_14015fc90: clamp minimum"},
+    {"name": "dictionary_max", "group": "dictionary", "value": 64, "unit": "GB", "source": "FUN_14015fc90: clamp maximum"},
+    {"name": "dictionary_power_of_two_limit", "group": "dictionary", "value": 4, "unit": "GB", "source": "FUN_14015fc90: up to 4 GB round down to a power of two, above round down to whole GB"},
+    {"name": "dictionary_choices_max", "group": "dictionary", "value": 1024, "unit": "MB", "source": "OpenRar limit (LZMA2 caps near 1.5 GB)", "estimated": true},
+    {"name": "parallel_batch_file_limit", "group": "performance", "value": 32, "unit": "MB", "source": "OpenRar design: files below this are compressed in memory in parallel", "estimated": true},
+    {"name": "parallel_batch_bytes", "group": "performance", "value": 256, "unit": "MB", "source": "OpenRar design: memory per parallel batch", "estimated": true},
+    {"name": "parallel_batch_files", "group": "performance", "value": 2048, "unit": "files", "source": "OpenRar design: files per parallel batch", "estimated": true}
+  ]
+}
