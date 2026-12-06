@@ -50,6 +50,17 @@ VIAddVersionKey "LegalCopyright" "MIT License"
 !insertmacro MUI_LANGUAGE "Italian"
 !insertmacro MUI_LANGUAGE "English"
 
+LangString L_ADD ${LANG_ITALIAN} "Aggiungi ad archivio… (OpenRar)"
+LangString L_ADD ${LANG_ENGLISH} "Add to archive… (OpenRar)"
+LangString L_ZIP ${LANG_ITALIAN} "Comprimi in ZIP (OpenRar)"
+LangString L_ZIP ${LANG_ENGLISH} "Compress to ZIP (OpenRar)"
+LangString L_EXTRACT ${LANG_ITALIAN} "Estrai qui (OpenRar)"
+LangString L_EXTRACT ${LANG_ENGLISH} "Extract here (OpenRar)"
+LangString L_TYPE ${LANG_ITALIAN} "Archivio OpenRar"
+LangString L_TYPE ${LANG_ENGLISH} "OpenRar archive"
+LangString L_X64 ${LANG_ITALIAN} "OpenRar richiede Windows a 64 bit."
+LangString L_X64 ${LANG_ENGLISH} "OpenRar needs 64-bit Windows."
+
 ; Associates one extension with OpenRar, remembering the previous owner.
 !macro Assoc EXT
   ReadRegStr $0 HKLM "Software\Classes\.${EXT}" ""
@@ -70,9 +81,14 @@ VIAddVersionKey "LegalCopyright" "MIT License"
 
 ; Extract here on archives even when another program owns them
 !macro ExtractVerb EXT
-  WriteRegStr HKLM "Software\Classes\SystemFileAssociations\.${EXT}\shell\openrar.extract" "" "Estrai qui (OpenRar)"
+  WriteRegStr HKLM "Software\Classes\SystemFileAssociations\.${EXT}\shell\openrar.extract" "" "$(L_EXTRACT)"
   WriteRegStr HKLM "Software\Classes\SystemFileAssociations\.${EXT}\shell\openrar.extract" "Icon" "$INSTDIR\${EXE},0"
   WriteRegStr HKLM "Software\Classes\SystemFileAssociations\.${EXT}\shell\openrar.extract\command" "" '"$INSTDIR\${EXE}" --extract-here "%1"'
+!macroend
+
+!macro UnUserVerbs EXT
+  DeleteRegKey HKCU "Software\Classes\SystemFileAssociations\.${EXT}\shell\openrar.extract"
+  DeleteRegKey HKCU "Software\Classes\SystemFileAssociations\.${EXT}\shell\openrar.open"
 !macroend
 
 Section "OpenRar" SecMain
@@ -97,15 +113,15 @@ Section "OpenRar" SecMain
 
   ; "Open with" registration for every archive type
   WriteRegStr HKLM "Software\Classes\Applications\${EXE}\shell\open\command" "" '"$INSTDIR\${EXE}" "%1"'
-  WriteRegStr HKLM "Software\Classes\${PROGID}" "" "Archivio OpenRar"
+  WriteRegStr HKLM "Software\Classes\${PROGID}" "" "$(L_TYPE)"
   WriteRegStr HKLM "Software\Classes\${PROGID}\DefaultIcon" "" "$INSTDIR\${EXE},0"
   WriteRegStr HKLM "Software\Classes\${PROGID}\shell\open\command" "" '"$INSTDIR\${EXE}" "%1"'
-  WriteRegStr HKLM "Software\Classes\${PROGID}\shell\openrar.extract" "" "Estrai qui (OpenRar)"
+  WriteRegStr HKLM "Software\Classes\${PROGID}\shell\openrar.extract" "" "$(L_EXTRACT)"
   WriteRegStr HKLM "Software\Classes\${PROGID}\shell\openrar.extract" "Icon" "$INSTDIR\${EXE},0"
   WriteRegStr HKLM "Software\Classes\${PROGID}\shell\openrar.extract\command" "" '"$INSTDIR\${EXE}" --extract-here "%1"'
 SectionEnd
 
-Section "Apri ZIP, 7Z, RAR e TAR con OpenRar" SecAssoc
+Section "ZIP, 7Z, RAR, TAR" SecAssoc
   !insertmacro Assoc "zip"
   !insertmacro Assoc "7z"
   !insertmacro Assoc "rar"
@@ -115,16 +131,22 @@ Section "Apri ZIP, 7Z, RAR e TAR con OpenRar" SecAssoc
   System::Call 'shell32::SHChangeNotify(i 0x08000000, i 0, p 0, p 0)'
 SectionEnd
 
-Section "Voci nel menu del tasto destro" SecMenu
+Section "Explorer menu" SecMenu
   ; Add to archive (files and folders)
-  WriteRegStr HKLM "Software\Classes\*\shell\openrar.add" "" "Aggiungi ad archivio (OpenRar)"
+  WriteRegStr HKLM "Software\Classes\*\shell\openrar.add" "" "$(L_ADD)"
   WriteRegStr HKLM "Software\Classes\*\shell\openrar.add" "Icon" "$INSTDIR\${EXE},0"
   WriteRegStr HKLM "Software\Classes\*\shell\openrar.add\command" "" '"$INSTDIR\${EXE}" --add "%1"'
-  WriteRegStr HKLM "Software\Classes\Directory\shell\openrar.add" "" "Aggiungi ad archivio (OpenRar)"
+  WriteRegStr HKLM "Software\Classes\Directory\shell\openrar.add" "" "$(L_ADD)"
   WriteRegStr HKLM "Software\Classes\Directory\shell\openrar.add" "Icon" "$INSTDIR\${EXE},0"
   WriteRegStr HKLM "Software\Classes\Directory\shell\openrar.add\command" "" '"$INSTDIR\${EXE}" --add "%1"'
-  ; Extract here on archives even when another program owns them
-  !insertmacro ExtractVerb "zip"
+  ; Compress to ZIP in one click (files and folders)
+  WriteRegStr HKLM "Software\Classes\*\shell\openrar.zip" "" "$(L_ZIP)"
+  WriteRegStr HKLM "Software\Classes\*\shell\openrar.zip" "Icon" "$INSTDIR\${EXE},0"
+  WriteRegStr HKLM "Software\Classes\*\shell\openrar.zip\command" "" '"$INSTDIR\${EXE}" --zip "%1"'
+  WriteRegStr HKLM "Software\Classes\Directory\shell\openrar.zip" "" "$(L_ZIP)"
+  WriteRegStr HKLM "Software\Classes\Directory\shell\openrar.zip" "Icon" "$INSTDIR\${EXE},0"
+  WriteRegStr HKLM "Software\Classes\Directory\shell\openrar.zip\command" "" '"$INSTDIR\${EXE}" --zip "%1"'
+  ; Extract here on archives even when another program owns them  !insertmacro ExtractVerb "zip"
   !insertmacro ExtractVerb "7z"
   !insertmacro ExtractVerb "rar"
   !insertmacro ExtractVerb "tar"
@@ -132,14 +154,14 @@ Section "Voci nel menu del tasto destro" SecMenu
   !insertmacro ExtractVerb "tgz"
 SectionEnd
 
-Section /o "Icona sul desktop" SecDesktop
+Section /o "Desktop" SecDesktop
   SetShellVarContext all
   CreateShortcut "$DESKTOP\${APP}.lnk" "$INSTDIR\${EXE}"
 SectionEnd
 
 Function .onInit
   ${IfNot} ${RunningX64}
-    MessageBox MB_ICONSTOP "OpenRar richiede Windows a 64 bit."
+    MessageBox MB_ICONSTOP "$(L_X64)"
     Abort
   ${EndIf}
   SetRegView 64
@@ -161,7 +183,19 @@ Section "Uninstall"
   DeleteRegKey HKLM "Software\Classes\Applications\${EXE}"
   DeleteRegKey HKLM "Software\Classes\*\shell\openrar.add"
   DeleteRegKey HKLM "Software\Classes\Directory\shell\openrar.add"
-  DeleteRegKey HKLM "Software\Classes\SystemFileAssociations\.zip\shell\openrar.extract"
+  DeleteRegKey HKLM "Software\Classes\*\shell\openrar.zip"
+  DeleteRegKey HKLM "Software\Classes\Directory\shell\openrar.zip"
+  ; Entries OpenRar added for the user who ran it
+  DeleteRegKey HKCU "Software\Classes\*\shell\openrar.add"
+  DeleteRegKey HKCU "Software\Classes\*\shell\openrar.zip"
+  DeleteRegKey HKCU "Software\Classes\Directory\shell\openrar.add"
+  DeleteRegKey HKCU "Software\Classes\Directory\shell\openrar.zip"
+  !insertmacro UnUserVerbs "zip"
+  !insertmacro UnUserVerbs "7z"
+  !insertmacro UnUserVerbs "rar"
+  !insertmacro UnUserVerbs "tar"
+  !insertmacro UnUserVerbs "gz"
+  !insertmacro UnUserVerbs "tgz"  DeleteRegKey HKLM "Software\Classes\SystemFileAssociations\.zip\shell\openrar.extract"
   DeleteRegKey HKLM "Software\Classes\SystemFileAssociations\.7z\shell\openrar.extract"
   DeleteRegKey HKLM "Software\Classes\SystemFileAssociations\.rar\shell\openrar.extract"
   DeleteRegKey HKLM "Software\Classes\SystemFileAssociations\.tar\shell\openrar.extract"

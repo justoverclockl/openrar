@@ -1,6 +1,7 @@
 //! OpenRar main window.
 
 use crate::archive::{self, AskAnswer, ArcError, CreateOptions, Kind, Listing, Overwrite, Progress, Report};
+use crate::shell;
 use crate::theme::{self, Icon, Palette};
 use crate::tree::{self, Tree};
 use chrono::NaiveDateTime;
@@ -30,6 +31,10 @@ pub struct Settings {
     pub last_folder: Option<PathBuf>,
     pub show_sidebar: bool,
     pub open_after_extract: bool,
+    /// Show OpenRar in Explorer's right-click menu (Windows).
+    pub shell_menu: bool,
+    /// "it", "en", or none to follow the system language.
+    pub lang: Option<String>,
 }
 
 impl Default for Settings {
@@ -43,6 +48,8 @@ impl Default for Settings {
             last_folder: None,
             show_sidebar: true,
             open_after_extract: false,
+            shell_menu: true,
+            lang: None,
         }
     }
 }
@@ -99,12 +106,12 @@ enum Col {
 impl Col {
     fn title(self) -> &'static str {
         match self {
-            Col::Name => "Nome",
-            Col::Size => "Dimensione",
-            Col::Packed => "Compresso",
-            Col::Ratio => "Rapporto",
-            Col::Type => "Tipo",
-            Col::Modified => "Modificato",
+            Col::Name => tr!("Nome", "Name"),
+            Col::Size => tr!("Dimensione", "Size"),
+            Col::Packed => tr!("Compresso", "Packed"),
+            Col::Ratio => tr!("Rapporto", "Ratio"),
+            Col::Type => tr!("Tipo", "Type"),
+            Col::Modified => tr!("Modificato", "Modified"),
             Col::Crc => "CRC32",
         }
     }
@@ -136,21 +143,21 @@ enum Action {
 impl Action {
     fn title(&self) -> String {
         match self {
-            Action::Open { path, .. } => format!("Apertura di {}", file_name(path)),
+            Action::Open { path, .. } => trf!("Apertura di {}", "Opening {}", file_name(path)),
             Action::Extract { archives, .. } => {
                 if archives.len() == 1 {
-                    format!("Estrazione da {}", file_name(&archives[0]))
+                    trf!("Estrazione da {}", "Extracting from {}", file_name(&archives[0]))
                 } else {
-                    format!("Estrazione da {} archivi", archives.len())
+                    trf!("Estrazione da {} archivi", "Extracting from {} archives", archives.len())
                 }
             }
-            Action::Test { archive } => format!("Verifica di {}", file_name(archive)),
-            Action::View { entry, .. } => format!("Apertura di {}", tree::name_of(entry)),
-            Action::Create { dest, .. } => format!("Creazione di {}", file_name(dest)),
-            Action::CreateSeparate { sources, .. } => format!("Creazione di {} archivi", sources.len()),
-            Action::AddTo { archive, .. } => format!("Aggiunta a {}", file_name(archive)),
-            Action::Delete { archive, .. } => format!("Eliminazione da {}", file_name(archive)),
-            Action::Convert { dest, .. } => format!("Conversione in {}", file_name(dest)),
+            Action::Test { archive } => trf!("Verifica di {}", "Testing {}", file_name(archive)),
+            Action::View { entry, .. } => trf!("Apertura di {}", "Opening {}", tree::name_of(entry)),
+            Action::Create { dest, .. } => trf!("Creazione di {}", "Creating {}", file_name(dest)),
+            Action::CreateSeparate { sources, .. } => trf!("Creazione di {} archivi", "Creating {} archives", sources.len()),
+            Action::AddTo { archive, .. } => trf!("Aggiunta a {}", "Adding to {}", file_name(archive)),
+            Action::Delete { archive, .. } => trf!("Eliminazione da {}", "Deleting from {}", file_name(archive)),
+            Action::Convert { dest, .. } => trf!("Conversione in {}", "Converting to {}", file_name(dest)),
         }
     }
     /// The archive the action needs a password for, if any.
@@ -312,8 +319,10 @@ struct Shot {
 pub struct Startup {
     pub open: Option<PathBuf>,
     pub add: Vec<PathBuf>,
-    pub extract_here: Option<PathBuf>,
+    pub zip: Vec<PathBuf>,
+    pub extract_here: Vec<PathBuf>,
     pub screenshot: Option<PathBuf>,
+    pub lang: Option<String>,
 }
 
 pub struct OpenRarApp {
@@ -344,6 +353,10 @@ impl OpenRarApp {
             Settings::default()
         };
         s.recent.retain(|p| p.exists());
+        if start.lang.is_some() {
+            s.lang = start.lang.clone();
+        }
+        crate::i18n::apply(s.lang.as_deref());
         let folder = if start.screenshot.is_some() {
             std::env::current_dir().ok()
         } else {
@@ -379,12 +392,19 @@ impl OpenRarApp {
         if !start.add.is_empty() {
             app.open_add_dialog(start.add);
         }
-        if let Some(a) = start.extract_here {
-            let dest = a.parent().map(Path::to_path_buf).unwrap_or_default();
+        // Started from the right-click menu: show the folder the files are in.
+        if let Some(first) = start.extract_here.first().or(start.zip.first()) {
+            if let Some(par) = first.parent().filter(|p| p.is_dir()) {
+                app.loc = Loc::Folder(par.to_path_buf());
+                app.refresh();
+            }
+        }
+        if !start.extract_here.is_empty() {
+            let dest = start.extract_here[0].parent().map(Path::to_path_buf).unwrap_or_default();
             app.spawn(
                 &cc.egui_ctx,
                 Action::Extract {
-                    archives: vec![a],
+                    archives: start.extract_here,
                     dest,
                     per_archive_folder: true,
                     selection: None,
@@ -395,8 +415,37 @@ impl OpenRarApp {
                 },
                 None,
             );
+        } else if !start.zip.is_empty() {
+            let mut opts = app.s.create.clone();
+            opts.kind = Kind::Zip;
+            opts.password = None;
+            opts.delete_after = false;
+            opts.separate = false;
+            let d = app.new_add_dialog(start.zip.clone());
+            let mut dest = PathBuf::from(set_ext(&d.name, app.s.create.kind, Kind::Zip));
+            if dest.exists() {
+                dest = archive::unique_name(&dest);
+            }
+            app.spawn(&cc.egui_ctx, Action::Create { sources: start.zip, dest, opts }, None);
         }
-        app
+        if app.shot.is_none() {
+            app.sync_shell_menu();
+        }        app
+    }
+
+    /// Keeps the Explorer menu entries in step with the setting (and with where OpenRar is now).
+    fn sync_shell_menu(&mut self) {
+        if !cfg!(windows) {
+            return;
+        }
+        let r = if self.s.shell_menu {
+            if shell::is_registered() { Ok(()) } else { shell::register() }
+        } else {
+            shell::unregister()
+        };
+        if let Err(e) = r {
+            self.toast(&trf!("Menu del tasto destro non aggiornato: {e}", "Right-click menu not updated: {e}"), false, None);
+        }
     }
 
     fn pal(&self) -> Palette {
@@ -683,9 +732,9 @@ impl OpenRarApp {
             Err(ArcError::BadPassword) => {
                 self.dialog = Some(Dialog::Password { action: job.action, text: String::new(), wrong: true, show: false });
             }
-            Err(ArcError::Cancelled) => self.toast("Operazione annullata.", false, None),
+            Err(ArcError::Cancelled) => self.toast(tr!("Operazione annullata.", "Operation cancelled."), false, None),
             Err(ArcError::Msg(m)) => {
-                self.dialog = Some(Dialog::Message { title: "Si è verificato un problema".into(), text: m, error: true, list: vec![] });
+                self.dialog = Some(Dialog::Message { title: tr!("Si è verificato un problema", "Something went wrong").into(), text: m, error: true, list: vec![] });
                 self.reload_archive();
             }
         }
@@ -698,9 +747,9 @@ impl OpenRarApp {
             Action::Test { archive } => {
                 if r.errors.is_empty() {
                     self.dialog = Some(Dialog::Message {
-                        title: "Verifica completata".into(),
-                        text: format!(
-                            "Nessun errore trovato in {}.\n{} file controllati ({}) in {:.1} s.",
+                        title: tr!("Verifica completata", "Test complete").into(),
+                        text: trf!(
+                            "Nessun errore trovato in {}.\n{} file controllati ({}) in {:.1} s.", "No errors found in {}.\n{} files checked ({}) in {:.1} s.",
                             file_name(&archive),
                             r.files,
                             human(r.bytes),
@@ -711,8 +760,8 @@ impl OpenRarApp {
                     });
                 } else {
                     self.dialog = Some(Dialog::Message {
-                        title: "Errori trovati".into(),
-                        text: format!("{} contiene {} errori:", file_name(&archive), r.errors.len()),
+                        title: tr!("Errori trovati", "Errors found").into(),
+                        text: trf!("{} contiene {} errori:", "{} has {} errors:", file_name(&archive), r.errors.len()),
                         error: true,
                         list: r.errors,
                     });
@@ -721,14 +770,14 @@ impl OpenRarApp {
             Action::Extract { open_after, .. } => {
                 if !r.errors.is_empty() {
                     self.dialog = Some(Dialog::Message {
-                        title: "Estrazione completata con errori".into(),
-                        text: format!("{} file estratti, {} errori:", r.files, r.errors.len()),
+                        title: tr!("Estrazione completata con errori", "Extraction finished with errors").into(),
+                        text: trf!("{} file estratti, {} errori:", "{} files extracted, {} errors:", r.files, r.errors.len()),
                         error: true,
                         list: r.errors.clone(),
                     });
                 }
-                let skipped = if r.skipped > 0 { format!(", {} saltati", r.skipped) } else { String::new() };
-                self.toast(&format!("Estratti {} file ({}){skipped} · {speed}", r.files, human(r.bytes)), true, r.output.clone());
+                let skipped = if r.skipped > 0 { trf!(", {} saltati", ", {} skipped", r.skipped) } else { String::new() };
+                self.toast(&trf!("Estratti {} file ({}){skipped} · {speed}", "Extracted {} files ({}){skipped} · {speed}", r.files, human(r.bytes)), true, r.output.clone());
                 if open_after {
                     if let Some(o) = &r.output {
                         archive::open_with_system(o);
@@ -742,8 +791,8 @@ impl OpenRarApp {
                 let out = std::fs::metadata(&dest).map(|m| m.len()).unwrap_or(0);
                 let pct = if r.bytes > 0 { out as f64 * 100.0 / r.bytes as f64 } else { 100.0 };
                 self.toast(
-                    &format!(
-                        "Creato {} · {} compressi in {} ({:.0}%) · {speed}",
+                    &trf!(
+                        "Creato {} · {} compressi in {} ({:.0}%) · {speed}", "Created {} · {} packed into {} ({:.0}%) · {speed}",
                         file_name(&dest),
                         human(r.bytes),
                         human(out),
@@ -755,7 +804,7 @@ impl OpenRarApp {
                 self.remember_create(&opts);
                 if !r.errors.is_empty() {
                     self.dialog = Some(Dialog::Message {
-                        title: "Archivio creato, ma la verifica ha trovato errori".into(),
+                        title: tr!("Archivio creato, ma la verifica ha trovato errori", "Archive created, but the test found errors").into(),
                         text: String::new(),
                         error: true,
                         list: r.errors,
@@ -764,16 +813,16 @@ impl OpenRarApp {
                 self.refresh();
             }
             Action::CreateSeparate { sources, opts, .. } => {
-                self.toast(&format!("Creati {} archivi ({} file) · {speed}", sources.len(), r.files), true, r.output.clone());
+                self.toast(&trf!("Creati {} archivi ({} file) · {speed}", "Created {} archives ({} files) · {speed}", sources.len(), r.files), true, r.output.clone());
                 self.remember_create(&opts);
                 self.refresh();
             }
             Action::AddTo { archive, .. } => {
-                self.toast(&format!("Aggiunti {} file a {}", r.files, file_name(&archive)), true, None);
+                self.toast(&trf!("Aggiunti {} file a {}", "Added {} files to {}", r.files, file_name(&archive)), true, None);
                 self.reload_archive();
             }
             Action::Delete { archive, .. } => {
-                self.toast(&format!("Eliminati {} elementi da {}", r.files, file_name(&archive)), true, None);
+                self.toast(&trf!("Eliminati {} elementi da {}", "Deleted {} items from {}", r.files, file_name(&archive)), true, None);
                 self.reload_archive();
             }
             _ => {}
@@ -811,7 +860,7 @@ impl OpenRarApp {
             Loc::Folder(_) => {
                 let mut src = self.selected_fs();
                 if src.is_empty() {
-                    if let Some(files) = rfd::FileDialog::new().set_title("Scegli i file da archiviare").pick_files() {
+                    if let Some(files) = rfd::FileDialog::new().set_title(tr!("Scegli i file da archiviare", "Choose the files to archive")).pick_files() {
                         src = files;
                     }
                 }
@@ -823,16 +872,16 @@ impl OpenRarApp {
                 if !a.listing.kind.can_modify() {
                     let k = a.listing.kind.label();
                     self.dialog = Some(Dialog::Message {
-                        title: "Archivio di sola lettura".into(),
-                        text: format!(
-                            "OpenRar non può aggiungere file a un archivio {k}.\nUsa «Converti» per trasformarlo in ZIP, poi aggiungi i file."
+                        title: tr!("Archivio di sola lettura", "Read-only archive").into(),
+                        text: trf!(
+                            "OpenRar non può aggiungere file a un archivio {k}.\nUsa «Converti» per trasformarlo in ZIP, poi aggiungi i file.", "OpenRar can't add files to a {k} archive.\nUse “Convert” to turn it into a ZIP, then add the files."
                         ),
                         error: false,
                         list: vec![],
                     });
                     return;
                 }
-                if let Some(files) = rfd::FileDialog::new().set_title("Scegli i file da aggiungere").pick_files() {
+                if let Some(files) = rfd::FileDialog::new().set_title(tr!("Scegli i file da aggiungere", "Choose the files to add")).pick_files() {
                     let into = a.tree.nodes[a.cur].path.clone();
                     let path = a.path.clone();
                     let mut d = self.new_add_dialog(files);
@@ -849,7 +898,7 @@ impl OpenRarApp {
         let base = if sources.len() == 1 {
             archive_stem(&sources[0])
         } else {
-            sources[0].parent().map(|p| file_name(p)).filter(|s| !s.is_empty()).unwrap_or_else(|| "Archivio".into())
+            sources[0].parent().map(|p| file_name(p)).filter(|s| !s.is_empty()).unwrap_or_else(|| tr!("Archivio", "Archive").into())
         };
         let folder = sources[0].parent().map(Path::to_path_buf).unwrap_or_default();
         let name = folder.join(format!("{base}.{}", opts.kind.ext())).to_string_lossy().to_string();
@@ -882,7 +931,7 @@ impl OpenRarApp {
             Loc::Folder(dir) => {
                 let list = self.selected_archives();
                 if list.is_empty() {
-                    self.toast("Seleziona prima uno o più archivi.", false, None);
+                    self.toast(tr!("Seleziona prima uno o più archivi.", "Select one or more archives first."), false, None);
                     return;
                 }
                 let dest = if list.len() == 1 { dir.join(archive_stem(&list[0])) } else { dir.clone() };
@@ -928,7 +977,7 @@ impl OpenRarApp {
             }
             Loc::Folder(_) => match self.selected_archives().into_iter().next() {
                 Some(p) => self.spawn(ctx, Action::Test { archive: p }, None),
-                None => self.toast("Seleziona un archivio da verificare.", false, None),
+                None => self.toast(tr!("Seleziona un archivio da verificare.", "Select an archive to test."), false, None),
             },
         }
     }
@@ -937,7 +986,7 @@ impl OpenRarApp {
         let first = self.selected.iter().min().copied();
         match first {
             Some(i) => self.activate(ctx, i),
-            None => self.toast("Seleziona un file da visualizzare.", false, None),
+            None => self.toast(tr!("Seleziona un file da visualizzare.", "Select a file to view."), false, None),
         }
     }
 
@@ -946,38 +995,38 @@ impl OpenRarApp {
             Loc::Archive(a) => {
                 let sel = self.selected_nodes();
                 if sel.is_empty() {
-                    self.toast("Seleziona i file da eliminare dall'archivio.", false, None);
+                    self.toast(tr!("Seleziona i file da eliminare dall'archivio.", "Select the files to delete from the archive."), false, None);
                     return;
                 }
                 if !a.listing.kind.can_modify() {
                     self.dialog = Some(Dialog::Message {
-                        title: "Archivio di sola lettura".into(),
-                        text: format!("Non si possono eliminare file da un archivio {}.", a.listing.kind.label()),
+                        title: tr!("Archivio di sola lettura", "Read-only archive").into(),
+                        text: trf!("Non si possono eliminare file da un archivio {}.", "Files can't be deleted from a {} archive.", a.listing.kind.label()),
                         error: false,
                         list: vec![],
                     });
                     return;
                 }
                 let text = if sel.len() == 1 {
-                    format!("Eliminare «{}» dall'archivio?", tree::name_of(&sel[0]))
+                    trf!("Eliminare «{}» dall'archivio?", "Delete “{}” from the archive?", tree::name_of(&sel[0]))
                 } else {
-                    format!("Eliminare {} elementi dall'archivio?", sel.len())
+                    trf!("Eliminare {} elementi dall'archivio?", "Delete {} items from the archive?", sel.len())
                 };
                 let action = Action::Delete { archive: a.path.clone(), paths: sel };
-                self.dialog = Some(Dialog::Confirm { title: "Elimina".into(), text, action: Some(action), trash: vec![] });
+                self.dialog = Some(Dialog::Confirm { title: tr!("Elimina", "Delete").into(), text, action: Some(action), trash: vec![] });
             }
             Loc::Folder(_) => {
                 let sel = self.selected_fs();
                 if sel.is_empty() {
-                    self.toast("Seleziona i file da eliminare.", false, None);
+                    self.toast(tr!("Seleziona i file da eliminare.", "Select the files to delete."), false, None);
                     return;
                 }
                 let text = if sel.len() == 1 {
-                    format!("Spostare «{}» nel cestino?", file_name(&sel[0]))
+                    trf!("Spostare «{}» nel cestino?", "Move “{}” to the trash?", file_name(&sel[0]))
                 } else {
-                    format!("Spostare {} elementi nel cestino?", sel.len())
+                    trf!("Spostare {} elementi nel cestino?", "Move {} items to the trash?", sel.len())
                 };
-                self.dialog = Some(Dialog::Confirm { title: "Elimina".into(), text, action: None, trash: sel });
+                self.dialog = Some(Dialog::Confirm { title: tr!("Elimina", "Delete").into(), text, action: None, trash: sel });
             }
         }
     }
@@ -998,7 +1047,7 @@ impl OpenRarApp {
             Loc::Folder(_) => match self.selected_archives().into_iter().next() {
                 Some(p) => (p, None),
                 None => {
-                    self.toast("Seleziona un archivio da convertire.", false, None);
+                    self.toast(tr!("Seleziona un archivio da convertire.", "Select an archive to convert."), false, None);
                     return;
                 }
             },
@@ -1154,10 +1203,10 @@ impl OpenRarApp {
             ui.add_space(14.0);
 
             let can_back = !self.back.is_empty() || matches!(&self.loc, Loc::Archive(_));
-            if nav_button(ui, Icon::Back, "Indietro (Backspace)", can_back, pal).clicked() {
+            if nav_button(ui, Icon::Back, tr!("Indietro (Backspace)", "Back (Backspace)"), can_back, pal).clicked() {
                 self.go_back();
             }
-            if nav_button(ui, Icon::Up, "Cartella superiore", true, pal).clicked() {
+            if nav_button(ui, Icon::Up, tr!("Cartella superiore", "Parent folder"), true, pal).clicked() {
                 self.go_up();
             }
             ui.add_space(4.0);
@@ -1165,11 +1214,23 @@ impl OpenRarApp {
             // right side: search + theme
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let theme_icon = if self.s.dark { Icon::Sun } else { Icon::Moon };
-                let tip = if self.s.dark { "Tema chiaro" } else { "Tema scuro" };
+                let tip = if self.s.dark { tr!("Tema chiaro", "Light theme") } else { tr!("Tema scuro", "Dark theme") };
                 if nav_button(ui, theme_icon, tip, true, pal).clicked() {
                     self.s.dark = !self.s.dark;
                 }
-                if nav_button(ui, Icon::Info, "Informazioni su OpenRar", true, pal).clicked() {
+                let other = if crate::i18n::en() { "IT" } else { "EN" };
+                let lang_tip = if crate::i18n::en() { "Passa all'italiano" } else { "Switch to English" };
+                let lb = ui.add(egui::Button::new(RichText::new(other).size(12.0).strong().color(pal.dim)).frame(false).min_size(Vec2::new(30.0, 30.0)));
+                if lb.on_hover_text(lang_tip).clicked() {
+                    let en = !crate::i18n::en();
+                    self.s.lang = Some(if en { "en" } else { "it" }.to_string());
+                    crate::i18n::set_english(en);
+                    self.refresh();
+                    if self.s.shell_menu && cfg!(windows) {
+                        let _ = shell::register();
+                    }
+                }
+                if nav_button(ui, Icon::Info, tr!("Informazioni su OpenRar", "About OpenRar"), true, pal).clicked() {
                     self.dialog = Some(Dialog::About);
                 }
                 ui.add_space(6.0);
@@ -1184,7 +1245,7 @@ impl OpenRarApp {
                             draw_icon(ui.painter(), ir, Icon::Find, pal.dim);
                             ui.add(
                                 egui::TextEdit::singleline(&mut self.search)
-                                    .hint_text("Cerca…  (Ctrl+F)")
+                                    .hint_text(tr!("Cerca…  (Ctrl+F)", "Search…  (Ctrl+F)"))
                                     .frame(false)
                                     .desired_width(200.0),
                             )
@@ -1229,7 +1290,7 @@ impl OpenRarApp {
                     if p.exists() {
                         self.open_path(ctx, p);
                     } else {
-                        self.toast("Percorso non trovato.", false, None);
+                        self.toast(tr!("Percorso non trovato.", "Path not found."), false, None);
                     }
                 } else if ui.input(|i| i.key_pressed(Key::Escape)) || r.lost_focus() {
                     self.path_edit = None;
@@ -1330,32 +1391,32 @@ impl OpenRarApp {
         let can_extract = in_archive || has_sel_archive;
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
-            if tool_button(ui, Icon::Add, "Aggiungi", "Crea un archivio o aggiungi file (Alt+A)", true, pal.accent, pal).clicked() {
+            if tool_button(ui, Icon::Add, tr!("Aggiungi", "Add"), tr!("Crea un archivio o aggiungi file (Alt+A)", "Create an archive or add files (Alt+A)"), true, pal.accent, pal).clicked() {
                 self.cmd_add();
             }
-            if tool_button(ui, Icon::Extract, "Estrai in…", "Estrai in una cartella a scelta (Alt+E)", can_extract, pal.accent2, pal).clicked() {
+            if tool_button(ui, Icon::Extract, tr!("Estrai in…", "Extract to…"), tr!("Estrai in una cartella a scelta (Alt+E)", "Extract to a folder of your choice (Alt+E)"), can_extract, pal.accent2, pal).clicked() {
                 self.cmd_extract(false, ctx);
             }
-            if tool_button(ui, Icon::ExtractHere, "Estrai qui", "Estrai in una cartella con il nome dell'archivio", can_extract, pal.accent2, pal).clicked() {
+            if tool_button(ui, Icon::ExtractHere, tr!("Estrai qui", "Extract here"), tr!("Estrai in una cartella con il nome dell'archivio", "Extract to a folder named after the archive"), can_extract, pal.accent2, pal).clicked() {
                 self.cmd_extract(true, ctx);
             }
-            if tool_button(ui, Icon::Test, "Verifica", "Controlla che l'archivio non sia danneggiato (Alt+T)", can_extract, pal.ok, pal).clicked() {
+            if tool_button(ui, Icon::Test, tr!("Verifica", "Test"), tr!("Controlla che l'archivio non sia danneggiato (Alt+T)", "Check that the archive isn't damaged (Alt+T)"), can_extract, pal.ok, pal).clicked() {
                 self.cmd_test(ctx);
             }
-            if tool_button(ui, Icon::View, "Visualizza", "Apri il file selezionato", !self.selected.is_empty(), pal.text, pal).clicked() {
+            if tool_button(ui, Icon::View, tr!("Visualizza", "View"), tr!("Apri il file selezionato", "Open the selected file"), !self.selected.is_empty(), pal.text, pal).clicked() {
                 self.cmd_view(ctx);
             }
-            if tool_button(ui, Icon::Delete, "Elimina", "Elimina gli elementi selezionati (Canc)", !self.selected_rows().is_empty(), pal.danger, pal).clicked() {
+            if tool_button(ui, Icon::Delete, tr!("Elimina", "Delete"), tr!("Elimina gli elementi selezionati (Canc)", "Delete the selected items (Del)"), !self.selected_rows().is_empty(), pal.danger, pal).clicked() {
                 self.cmd_delete();
             }
             separator(ui, pal);
-            if tool_button(ui, Icon::Find, "Trova", "Cerca per nome (Ctrl+F)", true, pal.text, pal).clicked() {
+            if tool_button(ui, Icon::Find, tr!("Trova", "Find"), tr!("Cerca per nome (Ctrl+F)", "Search by name (Ctrl+F)"), true, pal.text, pal).clicked() {
                 self.focus_search = true;
             }
-            if tool_button(ui, Icon::Info, "Info", "Informazioni sull'archivio", true, pal.text, pal).clicked() {
+            if tool_button(ui, Icon::Info, "Info", tr!("Informazioni sull'archivio", "Archive information"), true, pal.text, pal).clicked() {
                 self.cmd_info(ctx);
             }
-            if tool_button(ui, Icon::Convert, "Converti", "Converti in un altro formato", can_extract, pal.warn, pal).clicked() {
+            if tool_button(ui, Icon::Convert, tr!("Converti", "Convert"), tr!("Converti in un altro formato", "Convert to another format"), can_extract, pal.warn, pal).clicked() {
                 self.cmd_convert();
             }
         });
@@ -1367,7 +1428,7 @@ impl OpenRarApp {
                 Loc::Folder(p) => Some(p.clone()),
                 Loc::Archive(_) => None,
             };
-            section_title(ui, "POSIZIONI", pal);
+            section_title(ui, tr!("POSIZIONI", "PLACES"), pal);
             let mut go = None;
             for (icon, label, path) in &self.places {
                 if side_item(ui, *icon, label, cur.as_ref() == Some(path), pal.accent, pal).clicked() {
@@ -1376,10 +1437,10 @@ impl OpenRarApp {
             }
             if !self.drives.is_empty() {
                 ui.add_space(8.0);
-                section_title(ui, "UNITÀ", pal);
+                section_title(ui, tr!("UNITÀ", "DRIVES"), pal);
                 for d in &self.drives {
                     let label = d.to_string_lossy().trim_end_matches(['\\', '/']).to_string();
-                    let label = if label.is_empty() { "/".to_string() } else { format!("Disco ({label})") };
+                    let label = if label.is_empty() { "/".to_string() } else { trf!("Disco ({label})", "Drive ({label})") };
                     if side_item(ui, Icon::Drive, &label, cur.as_ref() == Some(d), pal.dim, pal).clicked() {
                         go = Some(d.clone());
                     }
@@ -1389,9 +1450,9 @@ impl OpenRarApp {
                 self.go_folder(p);
             }
             ui.add_space(8.0);
-            section_title(ui, "ARCHIVI RECENTI", pal);
+            section_title(ui, tr!("ARCHIVI RECENTI", "RECENT ARCHIVES"), pal);
             if self.s.recent.is_empty() {
-                ui.label(RichText::new("Nessun archivio aperto di recente").small().color(pal.dim));
+                ui.label(RichText::new(tr!("Nessun archivio aperto di recente", "No recently opened archives")).small().color(pal.dim));
             }
             let open_now = if let Loc::Archive(a) = &self.loc { Some(a.path.clone()) } else { None };
             let mut open = None;
@@ -1428,9 +1489,9 @@ impl OpenRarApp {
                 let (r, _) = ui.allocate_exact_size(Vec2::splat(64.0), Sense::hover());
                 draw_icon(ui.painter(), r, if self.search.is_empty() { Icon::FolderOpen } else { Icon::Find }, pal.dim.gamma_multiply(0.6));
                 ui.add_space(10.0);
-                let t = if self.search.is_empty() { "Questa cartella è vuota" } else { "Nessun risultato" };
+                let t = if self.search.is_empty() { tr!("Questa cartella è vuota", "This folder is empty") } else { tr!("Nessun risultato", "No results") };
                 ui.label(RichText::new(t).size(16.0).color(pal.text));
-                ui.label(RichText::new("Trascina qui file e cartelle per creare un archivio, oppure un archivio per aprirlo.").color(pal.dim));
+                ui.label(RichText::new(tr!("Trascina qui file e cartelle per creare un archivio, oppure un archivio per aprirlo.", "Drop files and folders here to create an archive, or an archive to open it.")).color(pal.dim));
             });
             // still allow going up
             if self.rows.is_empty() {
@@ -1521,7 +1582,7 @@ impl OpenRarApp {
                             ui.add(egui::Label::new(RichText::new(&r.type_label).color(pal.dim)).truncate().selectable(false));
                         }
                         Col::Modified => {
-                            let t = r.modified.map(|d| d.format("%d/%m/%Y %H:%M").to_string()).unwrap_or_default();
+                            let t = r.modified.map(|d| d.format(tr!("%d/%m/%Y %H:%M", "%Y-%m-%d %H:%M")).to_string()).unwrap_or_default();
                             ui.add(egui::Label::new(RichText::new(t).color(pal.dim)).selectable(false));
                         }
                         Col::Crc => {
@@ -1542,31 +1603,31 @@ impl OpenRarApp {
                 if !matches!(r.key, RowKey::Parent) {
                     resp.context_menu(|ui| {
                         ui.set_min_width(190.0);
-                        let open_label = if r.is_dir || r.is_archive { "Apri" } else { "Visualizza" };
+                        let open_label = if r.is_dir || r.is_archive { tr!("Apri", "Open") } else { tr!("Visualizza", "View") };
                         if ui.button(open_label).clicked() {
                             menu_action = Some((i, "open"));
                             ui.close_menu();
                         }
                         if in_archive || r.is_archive {
-                            if ui.button("Estrai in…").clicked() {
+                            if ui.button(tr!("Estrai in…", "Extract to…")).clicked() {
                                 menu_action = Some((i, "extract"));
                                 ui.close_menu();
                             }
-                            if ui.button("Estrai qui").clicked() {
+                            if ui.button(tr!("Estrai qui", "Extract here")).clicked() {
                                 menu_action = Some((i, "extract_here"));
                                 ui.close_menu();
                             }
                         }
-                        if !in_archive && r.is_archive && ui.button("Verifica").clicked() {
+                        if !in_archive && r.is_archive && ui.button(tr!("Verifica", "Test")).clicked() {
                             menu_action = Some((i, "test"));
                             ui.close_menu();
                         }
-                        if !in_archive && ui.button("Aggiungi ad archivio…").clicked() {
+                        if !in_archive && ui.button(tr!("Aggiungi ad archivio…", "Add to archive…")).clicked() {
                             menu_action = Some((i, "add"));
                             ui.close_menu();
                         }
                         ui.separator();
-                        if ui.button(RichText::new("Elimina").color(pal.danger)).clicked() {
+                        if ui.button(RichText::new(tr!("Elimina", "Delete")).color(pal.danger)).clicked() {
                             menu_action = Some((i, "delete"));
                             ui.close_menu();
                         }
@@ -1623,19 +1684,19 @@ impl OpenRarApp {
                 Loc::Archive(a) => {
                     badge(ui, a.listing.kind.label(), pal.archive);
                     if a.listing.solid {
-                        badge(ui, "Solido", pal.accent2);
+                        badge(ui, tr!("Solido", "Solid"), pal.accent2);
                     }
                     if a.listing.any_encrypted() {
-                        badge(ui, "Protetto", pal.warn);
+                        badge(ui, tr!("Protetto", "Protected"), pal.warn);
                     }
                     if !a.listing.kind.can_modify() {
-                        badge(ui, "Sola lettura", pal.dim);
+                        badge(ui, tr!("Sola lettura", "Read-only"), pal.dim);
                     }
                     let total = a.listing.total_size();
                     let pct = if total > 0 { a.listing.archive_size as f64 * 100.0 / total as f64 } else { 100.0 };
                     ui.label(
-                        RichText::new(format!(
-                            "{} file, {} cartelle · {} compressi in {} ({:.0}%)",
+                        RichText::new(trf!(
+                            "{} file, {} cartelle · {} compressi in {} ({:.0}%)", "{} files, {} folders · {} packed into {} ({:.0}%)",
                             a.listing.file_count(),
                             a.tree.dir_count(),
                             human(total),
@@ -1649,16 +1710,16 @@ impl OpenRarApp {
                     let files = self.rows.iter().filter(|r| !r.is_dir).count();
                     let dirs = self.rows.iter().filter(|r| r.is_dir && !matches!(r.key, RowKey::Parent)).count();
                     let bytes: u64 = self.rows.iter().filter_map(|r| r.size).sum();
-                    ui.label(RichText::new(format!("{dirs} cartelle, {files} file · {}", human(bytes))).color(pal.dim));
+                    ui.label(RichText::new(trf!("{dirs} cartelle, {files} file · {}", "{dirs} folders, {files} files · {}", human(bytes))).color(pal.dim));
                 }
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let sel = self.selected_rows();
                 if !sel.is_empty() {
                     let bytes: u64 = sel.iter().filter_map(|r| r.size).sum();
-                    ui.label(RichText::new(format!("Selezionati: {} ({})", sel.len(), human(bytes))).color(pal.text));
+                    ui.label(RichText::new(trf!("Selezionati: {} ({})", "Selected: {} ({})", sel.len(), human(bytes))).color(pal.text));
                 }
-                let side = if self.s.show_sidebar { "Nascondi pannello" } else { "Mostra pannello" };
+                let side = if self.s.show_sidebar { tr!("Nascondi pannello", "Hide sidebar") } else { tr!("Mostra pannello", "Show sidebar") };
                 if ui.add(egui::Button::new(RichText::new(side).small().color(pal.dim)).frame(false)).clicked() {
                     self.s.show_sidebar = !self.s.show_sidebar;
                 }
@@ -1678,8 +1739,8 @@ impl OpenRarApp {
         painter.rect(card, Rounding::same(18.0), pal.card, Stroke::new(2.0_f32, pal.accent));
         draw_icon(&painter, egui::Rect::from_center_size(card.center() - Vec2::new(0.0, 28.0), Vec2::splat(44.0)), Icon::Add, pal.accent);
         let msg = match &self.loc {
-            Loc::Archive(a) if a.listing.kind.can_modify() => format!("Rilascia per aggiungere a {}", file_name(&a.path)),
-            _ => "Rilascia per creare un archivio o aprirlo".to_string(),
+            Loc::Archive(a) if a.listing.kind.can_modify() => trf!("Rilascia per aggiungere a {}", "Drop to add to {}", file_name(&a.path)),
+            _ => tr!("Rilascia per creare un archivio o aprirlo", "Drop to create an archive or open it").to_string(),
         };
         painter.text(card.center() + Vec2::new(0.0, 34.0), Align2::CENTER_CENTER, msg, egui::FontId::proportional(16.0), pal.text);
     }
@@ -1710,7 +1771,7 @@ impl OpenRarApp {
                             draw_icon(ui.painter(), r, if t.ok { Icon::Test } else { Icon::Info }, if t.ok { pal.ok } else { pal.warn });
                             ui.label(RichText::new(&t.text).color(pal.text));
                             if let Some(p) = &t.open {
-                                if ui.link("Apri cartella").clicked() {
+                                if ui.link(tr!("Apri cartella", "Open folder")).clicked() {
                                     open = Some(p.clone());
                                 }
                             }
@@ -1752,33 +1813,33 @@ impl OpenRarApp {
             .order(egui::Order::Foreground)
             .show(ctx, |ui| {
                 if let Some(path) = &pending {
-                    ui.label(RichText::new("Il file esiste già").size(18.0).strong());
+                    ui.label(RichText::new(tr!("Il file esiste già", "The file already exists")).size(18.0).strong());
                     ui.add_space(6.0);
                     ui.label(RichText::new(path.to_string_lossy()).color(pal.dim));
                     if let Ok(m) = std::fs::metadata(path) {
-                        let when = m.modified().ok().and_then(archive::naive_from_system).map(|d| d.format("%d/%m/%Y %H:%M").to_string()).unwrap_or_default();
-                        ui.label(RichText::new(format!("File esistente: {} · {}", human(m.len()), when)).color(pal.dim));
+                        let when = m.modified().ok().and_then(archive::naive_from_system).map(|d| d.format(tr!("%d/%m/%Y %H:%M", "%Y-%m-%d %H:%M")).to_string()).unwrap_or_default();
+                        ui.label(RichText::new(trf!("File esistente: {} · {}", "Existing file: {} · {}", human(m.len()), when)).color(pal.dim));
                     }
                     ui.add_space(10.0);
-                    ui.label("Vuoi sostituirlo con quello dell'archivio?");
+                    ui.label(tr!("Vuoi sostituirlo con quello dell'archivio?", "Replace it with the one from the archive?"));
                     ui.add_space(8.0);
                     ui.horizontal_wrapped(|ui| {
-                        if primary_button(ui, "Sì", pal).clicked() {
+                        if primary_button(ui, tr!("Sì", "Yes"), pal).clicked() {
                             answer = Some(AskAnswer::Yes);
                         }
-                        if ui.button("Sì a tutti").clicked() {
+                        if ui.button(tr!("Sì a tutti", "Yes to all")).clicked() {
                             answer = Some(AskAnswer::YesAll);
                         }
                         if ui.button("No").clicked() {
                             answer = Some(AskAnswer::No);
                         }
-                        if ui.button("No a tutti").clicked() {
+                        if ui.button(tr!("No a tutti", "No to all")).clicked() {
                             answer = Some(AskAnswer::NoAll);
                         }
-                        if ui.button("Rinomina").clicked() {
+                        if ui.button(tr!("Rinomina", "Rename")).clicked() {
                             answer = Some(AskAnswer::Rename);
                         }
-                        if ui.button("Annulla").clicked() {
+                        if ui.button(tr!("Annulla", "Cancel")).clicked() {
                             answer = Some(AskAnswer::Cancel);
                         }
                     });
@@ -1787,7 +1848,7 @@ impl OpenRarApp {
                 ui.label(RichText::new(&title).size(17.0).strong());
                 ui.add_space(4.0);
                 let cur = p.current.lock().map(|c| c.clone()).unwrap_or_default();
-                ui.add(egui::Label::new(RichText::new(if cur.is_empty() { "Preparazione…".into() } else { cur }).color(pal.dim)).truncate());
+                ui.add(egui::Label::new(RichText::new(if cur.is_empty() { tr!("Preparazione…", "Preparing…").into() } else { cur }).color(pal.dim)).truncate());
                 ui.add_space(10.0);
                 let f = p.fraction();
                 ui.add(egui::ProgressBar::new(f).desired_height(10.0).fill(pal.accent).rounding(Rounding::same(5.0)));
@@ -1798,18 +1859,18 @@ impl OpenRarApp {
                 let speed = done as f64 / secs;
                 let eta = if speed > 0.0 && total > done { ((total - done) as f64 / speed) as u64 } else { 0 };
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new(format!("{:.0}%  ·  {} di {}", f * 100.0, human(done), human(total))).color(pal.dim));
+                    ui.label(RichText::new(trf!("{:.0}%  ·  {} di {}", "{:.0}%  ·  {} of {}", f * 100.0, human(done), human(total))).color(pal.dim));
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         let files = p.files.load(Ordering::Relaxed);
                         ui.label(
-                            RichText::new(format!("{}/s · {} file · rimanenti {}", human(speed as u64), files, mmss(eta))).color(pal.dim),
+                            RichText::new(trf!("{}/s · {} file · rimanenti {}", "{}/s · {} files · {} left", human(speed as u64), files, mmss(eta))).color(pal.dim),
                         );
                     });
                 });
                 ui.add_space(10.0);
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     let cancelling = p.is_cancelled();
-                    if ui.add_enabled(!cancelling, egui::Button::new(if cancelling { "Annullamento…" } else { "Annulla" })).clicked() {
+                    if ui.add_enabled(!cancelling, egui::Button::new(if cancelling { tr!("Annullamento…", "Cancelling…") } else { tr!("Annulla", "Cancel") })).clicked() {
                         p.cancel.store(true, Ordering::Relaxed);
                     }
                 });
@@ -1830,28 +1891,29 @@ impl OpenRarApp {
         dim_background(ctx, "dialog-dim");
         let mut keep = true;
         let mut run: Option<(Action, Option<String>)> = None;
+        let mut menu_changed = false;
         let esc = ctx.input(|i| i.key_pressed(Key::Escape));
         match &mut dialog {
             Dialog::Add(d) => {
-                let title = if d.into.is_some() { "Aggiungi all'archivio" } else { "Nome e parametri dell'archivio" };
+                let title = if d.into.is_some() { tr!("Aggiungi all'archivio", "Add to archive") } else { tr!("Nome e parametri dell'archivio", "Archive name and options") };
                 modal(ctx, title, 560.0, |ui| {
                     let summary = if d.sources.len() == 1 {
                         file_name(&d.sources[0])
                     } else {
-                        format!("{} elementi selezionati", d.sources.len())
+                        trf!("{} elementi selezionati", "{} items selected", d.sources.len())
                     };
                     ui.label(RichText::new(summary).color(pal.dim));
                     ui.add_space(8.0);
                     if let Some((arch, into)) = &d.into {
                         let dest = if into.is_empty() { String::new() } else { format!(" / {into}") };
-                        ui.label(format!("Destinazione: {}{dest}", file_name(arch)));
+                        ui.label(trf!("Destinazione: {}{dest}", "Destination: {}{dest}", file_name(arch)));
                     } else {
-                        ui.label(RichText::new("Nome dell'archivio").strong());
+                        ui.label(RichText::new(tr!("Nome dell'archivio", "Archive name")).strong());
                         ui.horizontal(|ui| {
                             ui.add(egui::TextEdit::singleline(&mut d.name).desired_width(400.0));
-                            if ui.button("Sfoglia…").clicked() {
+                            if ui.button(tr!("Sfoglia…", "Browse…")).clicked() {
                                 let p = PathBuf::from(&d.name);
-                                let mut fd = rfd::FileDialog::new().set_title("Salva archivio come");
+                                let mut fd = rfd::FileDialog::new().set_title(tr!("Salva archivio come", "Save archive as"));
                                 if let Some(dir) = p.parent() {
                                     fd = fd.set_directory(dir);
                                 }
@@ -1864,7 +1926,7 @@ impl OpenRarApp {
                             }
                         });
                         ui.add_space(8.0);
-                        ui.label(RichText::new("Formato").strong());
+                        ui.label(RichText::new(tr!("Formato", "Format")).strong());
                         ui.horizontal(|ui| {
                             for k in archive::CREATE_KINDS {
                                 if ui.selectable_label(d.opts.kind == k, format!("  {}  ", k.label())).clicked() && d.opts.kind != k {
@@ -1878,19 +1940,19 @@ impl OpenRarApp {
                     ui.add_space(8.0);
                     egui::Grid::new("add-grid").num_columns(2).spacing([14.0, 8.0]).show(ui, |ui| {
                         if d.opts.kind != Kind::Tar {
-                            ui.label("Livello di compressione");
+                            ui.label(tr!("Livello di compressione", "Compression level"));
                             egui::ComboBox::from_id_salt("level")
                                 .width(200.0)
-                                .selected_text(archive::LEVEL_NAMES[d.opts.level.min(5)])
+                                .selected_text(archive::level_name(d.opts.level))
                                 .show_ui(ui, |ui| {
-                                    for (i, n) in archive::LEVEL_NAMES.iter().enumerate() {
-                                        ui.selectable_value(&mut d.opts.level, i, *n);
+                                    for i in 0..archive::LEVEL_NAMES.len() {
+                                        ui.selectable_value(&mut d.opts.level, i, archive::level_name(i));
                                     }
                                 });
                             ui.end_row();
                         }
                         if d.opts.kind.supports_dictionary() && d.into.is_none() {
-                            ui.label("Dimensione dizionario");
+                            ui.label(tr!("Dimensione dizionario", "Dictionary size"));
                             egui::ComboBox::from_id_salt("dict")
                                 .width(200.0)
                                 .selected_text(dict_label(d.opts.dict_mb))
@@ -1903,34 +1965,34 @@ impl OpenRarApp {
                         }
                     });
                     ui.add_space(6.0);
-                    ui.label(RichText::new("Opzioni").strong());
+                    ui.label(RichText::new(tr!("Opzioni", "Options")).strong());
                     if d.into.is_none() {
                         if d.opts.kind.supports_solid() {
-                            ui.checkbox(&mut d.opts.solid, "Crea un archivio solido (più compatto)");
+                            ui.checkbox(&mut d.opts.solid, tr!("Crea un archivio solido (più compatto)", "Create a solid archive (smaller)"));
                         }
                         if d.sources.len() > 1 {
-                            ui.checkbox(&mut d.opts.separate, "Metti ogni elemento in un archivio separato");
+                            ui.checkbox(&mut d.opts.separate, tr!("Metti ogni elemento in un archivio separato", "Put each item in a separate archive"));
                         }
-                        ui.checkbox(&mut d.opts.test_after, "Verifica i file dopo la compressione");
-                        ui.checkbox(&mut d.opts.delete_after, "Elimina i file originali dopo l'archiviazione");
+                        ui.checkbox(&mut d.opts.test_after, tr!("Verifica i file dopo la compressione", "Test files after compressing"));
+                        ui.checkbox(&mut d.opts.delete_after, tr!("Elimina i file originali dopo l'archiviazione", "Delete the original files after archiving"));
                     }
                     if d.opts.kind.supports_password() && d.into.is_none() {
-                        ui.checkbox(&mut d.use_password, "Proteggi con password (AES-256)");
+                        ui.checkbox(&mut d.use_password, tr!("Proteggi con password (AES-256)", "Protect with a password (AES-256)"));
                         if d.use_password {
                             egui::Grid::new("pw-grid").num_columns(2).spacing([14.0, 6.0]).show(ui, |ui| {
                                 ui.label("Password");
                                 ui.add(egui::TextEdit::singleline(&mut d.password).password(!d.show_pw).desired_width(240.0));
                                 ui.end_row();
-                                ui.label("Ripeti password");
+                                ui.label(tr!("Ripeti password", "Repeat password"));
                                 ui.add(egui::TextEdit::singleline(&mut d.password2).password(!d.show_pw).desired_width(240.0));
                                 ui.end_row();
                             });
-                            ui.checkbox(&mut d.show_pw, "Mostra la password");
+                            ui.checkbox(&mut d.show_pw, tr!("Mostra la password", "Show password"));
                             if d.opts.kind == Kind::SevenZ {
-                                ui.checkbox(&mut d.opts.encrypt_names, "Cifra anche i nomi dei file");
+                                ui.checkbox(&mut d.opts.encrypt_names, tr!("Cifra anche i nomi dei file", "Encrypt file names too"));
                             }
                             if !d.password.is_empty() && d.password != d.password2 {
-                                ui.label(RichText::new("Le due password non coincidono.").color(pal.danger));
+                                ui.label(RichText::new(tr!("Le due password non coincidono.", "The two passwords don't match.")).color(pal.danger));
                             }
                         }
                     }
@@ -1938,8 +2000,8 @@ impl OpenRarApp {
                     let pw_ok = !d.use_password || (!d.password.is_empty() && d.password == d.password2);
                     let name_ok = d.into.is_some() || !d.name.trim().is_empty();
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        let ok = ui.add_enabled(pw_ok && name_ok, primary(if d.into.is_some() { "Aggiungi" } else { "Crea archivio" }, pal));
-                        if ui.button("Annulla").clicked() || esc {
+                        let ok = ui.add_enabled(pw_ok && name_ok, primary(if d.into.is_some() { tr!("Aggiungi", "Add") } else { tr!("Crea archivio", "Create archive") }, pal));
+                        if ui.button(tr!("Annulla", "Cancel")).clicked() || esc {
                             keep = false;
                         }
                         if ok.clicked() {
@@ -1966,38 +2028,38 @@ impl OpenRarApp {
                 });
             }
             Dialog::Extract(d) => {
-                modal(ctx, "Percorso e opzioni di estrazione", 540.0, |ui| {
+                modal(ctx, tr!("Percorso e opzioni di estrazione", "Extraction path and options"), 540.0, |ui| {
                     let what = match &d.selection {
-                        Some(s) => format!("{} elementi selezionati da {}", s.len(), file_name(&d.archives[0])),
-                        None if d.archives.len() == 1 => format!("Tutto il contenuto di {}", file_name(&d.archives[0])),
-                        None => format!("{} archivi (ognuno nella propria cartella)", d.archives.len()),
+                        Some(s) => trf!("{} elementi selezionati da {}", "{} items selected from {}", s.len(), file_name(&d.archives[0])),
+                        None if d.archives.len() == 1 => trf!("Tutto il contenuto di {}", "Everything in {}", file_name(&d.archives[0])),
+                        None => trf!("{} archivi (ognuno nella propria cartella)", "{} archives (each in its own folder)", d.archives.len()),
                     };
                     ui.label(RichText::new(what).color(pal.dim));
                     ui.add_space(8.0);
-                    ui.label(RichText::new("Cartella di destinazione").strong());
+                    ui.label(RichText::new(tr!("Cartella di destinazione", "Destination folder")).strong());
                     ui.horizontal(|ui| {
                         ui.add(egui::TextEdit::singleline(&mut d.dest).desired_width(390.0));
-                        if ui.button("Sfoglia…").clicked() {
-                            if let Some(f) = rfd::FileDialog::new().set_title("Estrai in").set_directory(&d.dest).pick_folder() {
+                        if ui.button(tr!("Sfoglia…", "Browse…")).clicked() {
+                            if let Some(f) = rfd::FileDialog::new().set_title(tr!("Estrai in", "Extract to")).set_directory(&d.dest).pick_folder() {
                                 d.dest = f.to_string_lossy().to_string();
                             }
                         }
                     });
                     ui.add_space(10.0);
                     ui.columns(2, |cols| {
-                        cols[0].label(RichText::new("Se il file esiste già").strong());
-                        cols[0].radio_value(&mut d.overwrite, Overwrite::Ask, "Chiedi prima di sovrascrivere");
-                        cols[0].radio_value(&mut d.overwrite, Overwrite::Always, "Sovrascrivi tutti i file");
-                        cols[0].radio_value(&mut d.overwrite, Overwrite::Skip, "Salta i file esistenti");
-                        cols[0].radio_value(&mut d.overwrite, Overwrite::Rename, "Rinomina automaticamente");
-                        cols[1].label(RichText::new("Varie").strong());
-                        cols[1].checkbox(&mut d.keep_paths, "Mantieni le cartelle");
-                        cols[1].checkbox(&mut d.open_after, "Apri la cartella al termine");
+                        cols[0].label(RichText::new(tr!("Se il file esiste già", "If the file already exists")).strong());
+                        cols[0].radio_value(&mut d.overwrite, Overwrite::Ask, tr!("Chiedi prima di sovrascrivere", "Ask before overwriting"));
+                        cols[0].radio_value(&mut d.overwrite, Overwrite::Always, tr!("Sovrascrivi tutti i file", "Overwrite all files"));
+                        cols[0].radio_value(&mut d.overwrite, Overwrite::Skip, tr!("Salta i file esistenti", "Skip existing files"));
+                        cols[0].radio_value(&mut d.overwrite, Overwrite::Rename, tr!("Rinomina automaticamente", "Rename automatically"));
+                        cols[1].label(RichText::new(tr!("Varie", "Other")).strong());
+                        cols[1].checkbox(&mut d.keep_paths, tr!("Mantieni le cartelle", "Keep folders"));
+                        cols[1].checkbox(&mut d.open_after, tr!("Apri la cartella al termine", "Open the folder when done"));
                     });
                     ui.add_space(12.0);
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        let ok = ui.add_enabled(!d.dest.trim().is_empty(), primary("Estrai", pal));
-                        if ui.button("Annulla").clicked() || esc {
+                        let ok = ui.add_enabled(!d.dest.trim().is_empty(), primary(tr!("Estrai", "Extract"), pal));
+                        if ui.button(tr!("Annulla", "Cancel")).clicked() || esc {
                             keep = false;
                         }
                         if ok.clicked() || ui.input(|i| i.key_pressed(Key::Enter)) {
@@ -2026,8 +2088,8 @@ impl OpenRarApp {
                 }
             }
             Dialog::Convert(d) => {
-                modal(ctx, "Converti archivio", 500.0, |ui| {
-                    ui.label(RichText::new(format!("Converti {} in:", file_name(&d.archive))).color(pal.dim));
+                modal(ctx, tr!("Converti archivio", "Convert archive"), 500.0, |ui| {
+                    ui.label(RichText::new(trf!("Converti {} in:", "Convert {} to:", file_name(&d.archive))).color(pal.dim));
                     ui.add_space(6.0);
                     ui.horizontal(|ui| {
                         for k in archive::CREATE_KINDS {
@@ -2035,29 +2097,29 @@ impl OpenRarApp {
                         }
                     });
                     ui.add_space(6.0);
-                    egui::ComboBox::from_label("Livello di compressione")
-                        .selected_text(archive::LEVEL_NAMES[d.opts.level.min(5)])
+                    egui::ComboBox::from_label(tr!("Livello di compressione", "Compression level"))
+                        .selected_text(archive::level_name(d.opts.level))
                         .show_ui(ui, |ui| {
-                            for (i, n) in archive::LEVEL_NAMES.iter().enumerate() {
-                                ui.selectable_value(&mut d.opts.level, i, *n);
+                            for i in 0..archive::LEVEL_NAMES.len() {
+                                ui.selectable_value(&mut d.opts.level, i, archive::level_name(i));
                             }
                         });
                     if d.opts.kind.supports_solid() {
-                        ui.checkbox(&mut d.opts.solid, "Archivio solido");
+                        ui.checkbox(&mut d.opts.solid, tr!("Archivio solido", "Solid archive"));
                     }
                     if d.opts.kind.supports_password() {
-                        ui.checkbox(&mut d.use_password, "Proteggi con password (AES-256)");
+                        ui.checkbox(&mut d.use_password, tr!("Proteggi con password (AES-256)", "Protect with a password (AES-256)"));
                         if d.use_password {
                             ui.add(egui::TextEdit::singleline(&mut d.pw_text).password(true).hint_text("Password").desired_width(260.0));
                         }
                     }
                     let dest = convert_dest(&d.archive, d.opts.kind);
                     ui.add_space(6.0);
-                    ui.label(RichText::new(format!("Nuovo file: {}", file_name(&dest))).color(pal.dim));
+                    ui.label(RichText::new(trf!("Nuovo file: {}", "New file: {}", file_name(&dest))).color(pal.dim));
                     ui.add_space(10.0);
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        let ok = ui.add_enabled(!d.use_password || !d.pw_text.is_empty(), primary("Converti", pal));
-                        if ui.button("Annulla").clicked() || esc {
+                        let ok = ui.add_enabled(!d.use_password || !d.pw_text.is_empty(), primary(tr!("Converti", "Convert"), pal));
+                        if ui.button(tr!("Annulla", "Cancel")).clicked() || esc {
                             keep = false;
                         }
                         if ok.clicked() {
@@ -2070,20 +2132,20 @@ impl OpenRarApp {
                 });
             }
             Dialog::Password { action, text, wrong, show } => {
-                modal(ctx, "Password richiesta", 420.0, |ui| {
+                modal(ctx, tr!("Password richiesta", "Password required"), 420.0, |ui| {
                     let name = action.archive().map(file_name).unwrap_or_default();
-                    ui.label(format!("Inserisci la password per «{name}»"));
+                    ui.label(trf!("Inserisci la password per «{name}»", "Enter the password for “{name}”"));
                     if *wrong {
-                        ui.label(RichText::new("La password non è corretta. Riprova.").color(pal.danger));
+                        ui.label(RichText::new(tr!("La password non è corretta. Riprova.", "The password is wrong. Try again.")).color(pal.danger));
                     }
                     ui.add_space(6.0);
                     let r = ui.add(egui::TextEdit::singleline(text).password(!*show).desired_width(f32::INFINITY));
                     r.request_focus();
-                    ui.checkbox(show, "Mostra la password");
+                    ui.checkbox(show, tr!("Mostra la password", "Show password"));
                     ui.add_space(10.0);
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         let ok = ui.add_enabled(!text.is_empty(), primary("OK", pal));
-                        if ui.button("Annulla").clicked() || esc {
+                        if ui.button(tr!("Annulla", "Cancel")).clicked() || esc {
                             keep = false;
                         }
                         if (ok.clicked() || ui.input(|i| i.key_pressed(Key::Enter))) && !text.is_empty() {
@@ -2098,8 +2160,8 @@ impl OpenRarApp {
                     ui.label(text.as_str());
                     ui.add_space(12.0);
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        let ok = ui.add(egui::Button::new(RichText::new("Elimina").color(Color32::WHITE)).fill(pal.danger));
-                        if ui.button("Annulla").clicked() || esc {
+                        let ok = ui.add(egui::Button::new(RichText::new(tr!("Elimina", "Delete")).color(Color32::WHITE)).fill(pal.danger));
+                        if ui.button(tr!("Annulla", "Cancel")).clicked() || esc {
                             keep = false;
                         }
                         if ok.clicked() {
@@ -2109,8 +2171,8 @@ impl OpenRarApp {
                             } else {
                                 let n = trash.len();
                                 match trash::delete_all(trash.iter()) {
-                                    Ok(()) => self.toast = Some(Toast { text: format!("{n} elementi spostati nel cestino"), ok: true, open: None, until: Instant::now() + Duration::from_secs(5) }),
-                                    Err(e) => self.toast = Some(Toast { text: format!("Impossibile eliminare: {e}"), ok: false, open: None, until: Instant::now() + Duration::from_secs(7) }),
+                                    Ok(()) => self.toast = Some(Toast { text: trf!("{n} elementi spostati nel cestino", "{n} items moved to the trash"), ok: true, open: None, until: Instant::now() + Duration::from_secs(5) }),
+                                    Err(e) => self.toast = Some(Toast { text: trf!("Impossibile eliminare: {e}", "Couldn't delete: {e}"), ok: false, open: None, until: Instant::now() + Duration::from_secs(7) }),
                                 }
                                 self.refresh();
                             }
@@ -2144,7 +2206,7 @@ impl OpenRarApp {
             }
             Dialog::Info => {
                 if let Loc::Archive(a) = &self.loc {
-                    modal(ctx, "Informazioni sull'archivio", 460.0, |ui| {
+                    modal(ctx, tr!("Informazioni sull'archivio", "Archive information"), 460.0, |ui| {
                         ui.horizontal(|ui| {
                             let (r, _) = ui.allocate_exact_size(Vec2::splat(40.0), Sense::hover());
                             draw_icon(ui.painter(), r, Icon::Archive, pal.archive);
@@ -2162,23 +2224,23 @@ impl OpenRarApp {
                                 ui.label(v);
                                 ui.end_row();
                             };
-                            row("Formato", a.listing.kind.label().to_string());
-                            row("Metodo", a.listing.method.clone());
-                            row("Solido", yes_no(a.listing.solid));
+                            row(tr!("Formato", "Format"), a.listing.kind.label().to_string());
+                            row(tr!("Metodo", "Method"), a.listing.method.clone());
+                            row(tr!("Solido", "Solid"), yes_no(a.listing.solid));
                             row("Password", yes_no(a.listing.any_encrypted()));
-                            row("Nomi cifrati", yes_no(a.listing.headers_encrypted));
+                            row(tr!("Nomi cifrati", "Encrypted names"), yes_no(a.listing.headers_encrypted));
                             row("File", a.listing.file_count().to_string());
-                            row("Cartelle", a.tree.dir_count().to_string());
-                            row("Dimensione originale", format!("{} ({} byte)", human(total), thousands(total)));
-                            row("Dimensione archivio", format!("{} ({} byte)", human(a.listing.archive_size), thousands(a.listing.archive_size)));
-                            row("Rapporto", format!("{:.1}%", ratio * 100.0));
+                            row(tr!("Cartelle", "Folders"), a.tree.dir_count().to_string());
+                            row(tr!("Dimensione originale", "Original size"), format!("{} ({} byte)", human(total), thousands(total)));
+                            row(tr!("Dimensione archivio", "Archive size"), format!("{} ({} byte)", human(a.listing.archive_size), thousands(a.listing.archive_size)));
+                            row(tr!("Rapporto", "Ratio"), format!("{:.1}%", ratio * 100.0));
                         });
                         ui.add_space(8.0);
                         ui.add(egui::ProgressBar::new(ratio.min(1.0)).fill(pal.accent).desired_height(8.0).rounding(Rounding::same(4.0)));
-                        ui.label(RichText::new(format!("Spazio risparmiato: {}", human(total.saturating_sub(a.listing.archive_size)))).small().color(pal.dim));
+                        ui.label(RichText::new(trf!("Spazio risparmiato: {}", "Space saved: {}", human(total.saturating_sub(a.listing.archive_size)))).small().color(pal.dim));
                         ui.add_space(10.0);
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            if ui.add(primary("Chiudi", pal)).clicked() || esc {
+                            if ui.add(primary(tr!("Chiudi", "Close"), pal)).clicked() || esc {
                                 keep = false;
                             }
                         });
@@ -2194,20 +2256,31 @@ impl OpenRarApp {
                         draw_logo(ui.painter(), r);
                         ui.vertical(|ui| {
                             ui.label(RichText::new("OpenRar").size(20.0).strong());
-                            ui.label(RichText::new(format!("Versione {}", env!("CARGO_PKG_VERSION"))).color(pal.dim));
+                            ui.label(RichText::new(trf!("Versione {}", "Version {}", env!("CARGO_PKG_VERSION"))).color(pal.dim));
                         });
                     });
                     ui.add_space(8.0);
-                    ui.label("Gestore di archivi veloce e moderno, scritto in Rust.");
+                    ui.label(tr!("Gestore di archivi veloce e moderno, scritto in Rust.", "Fast, modern archive manager written in Rust."));
                     ui.add_space(4.0);
-                    ui.label(RichText::new("Apre: ZIP, 7Z, RAR (fino a RAR 7), TAR, TAR.GZ, GZ").color(pal.dim));
-                    ui.label(RichText::new("Crea: ZIP, 7Z, TAR, TAR.GZ · Cifratura AES-256").color(pal.dim));
-                    ui.label(RichText::new(format!("Compressione su {} core in parallelo", rayon::current_num_threads())).color(pal.dim));
+                    ui.label(RichText::new(tr!("Apre: ZIP, 7Z, RAR (fino a RAR 7), TAR, TAR.GZ, GZ", "Opens: ZIP, 7Z, RAR (up to RAR 7), TAR, TAR.GZ, GZ")).color(pal.dim));
+                    ui.label(RichText::new(tr!("Crea: ZIP, 7Z, TAR, TAR.GZ · Cifratura AES-256", "Creates: ZIP, 7Z, TAR, TAR.GZ · AES-256 encryption")).color(pal.dim));
+                    ui.label(RichText::new(trf!("Compressione su {} core in parallelo", "Compresses on {} cores in parallel", rayon::current_num_threads())).color(pal.dim));
                     ui.add_space(4.0);
-                    ui.label(RichText::new("La lettura dei file RAR usa la libreria gratuita UnRAR di Alexander Roshal.").small().color(pal.dim));
+                    ui.label(RichText::new(tr!("La lettura dei file RAR usa la libreria gratuita UnRAR di Alexander Roshal.", "RAR files are read with the free UnRAR library by Alexander Roshal.")).small().color(pal.dim));
+                    if cfg!(windows) {
+                        ui.add_space(8.0);
+                        if ui.checkbox(&mut self.s.shell_menu, tr!("Mostra OpenRar nel menu del tasto destro", "Show OpenRar in the right-click menu")).changed() {
+                            menu_changed = true;
+                        }
+                        ui.label(
+                            RichText::new(tr!("Su file e cartelle: «Aggiungi ad archivio…» e «Comprimi in ZIP»; sugli archivi: «Estrai qui». In Windows 11 sono in «Mostra altre opzioni».", "On files and folders: “Add to archive…” and “Compress to ZIP”; on archives: “Extract here”. In Windows 11 they are under “Show more options”."))
+                                .small()
+                                .color(pal.dim),
+                        );
+                    }
                     ui.add_space(10.0);
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if ui.add(primary("Chiudi", pal)).clicked() || esc {
+                        if ui.add(primary(tr!("Chiudi", "Close"), pal)).clicked() || esc {
                             keep = false;
                         }
                     });
@@ -2216,6 +2289,11 @@ impl OpenRarApp {
         }
         if keep && self.dialog.is_none() {
             self.dialog = Some(dialog);
+        }
+        if menu_changed {
+            self.sync_shell_menu();
+            let msg = if self.s.shell_menu { tr!("Voci aggiunte al menu del tasto destro.", "Right-click menu entries added.") } else { tr!("Voci tolte dal menu del tasto destro.", "Right-click menu entries removed.") };
+            self.toast(msg, true, None);
         }
         if let Some((action, pw)) = run {
             self.spawn(ctx, action, pw);
@@ -2441,7 +2519,7 @@ fn parent_row() -> Row {
         packed: None,
         modified: None,
         crc: None,
-        type_label: "Cartella superiore".into(),
+        type_label: tr!("Cartella superiore", "Parent folder").into(),
         encrypted: false,
     }
 }
@@ -2462,7 +2540,8 @@ pub fn human(b: u64) -> String {
         i += 1;
     }
     let s = if v >= 100.0 { format!("{v:.0}") } else if v >= 10.0 { format!("{v:.1}") } else { format!("{v:.2}") };
-    format!("{} {}", s.replace('.', ","), U[i])
+    let s = if crate::i18n::en() { s } else { s.replace('.', ",") };
+    format!("{} {}", s, U[i])
 }
 
 fn thousands(n: u64) -> String {
@@ -2470,7 +2549,7 @@ fn thousands(n: u64) -> String {
     let mut out = String::new();
     for (i, ch) in s.chars().enumerate() {
         if i > 0 && (s.len() - i) % 3 == 0 {
-            out.push('.');
+            out.push(if crate::i18n::en() { ',' } else { '.' });
         }
         out.push(ch);
     }
@@ -2486,7 +2565,7 @@ fn mmss(secs: u64) -> String {
 }
 
 fn yes_no(b: bool) -> String {
-    if b { "Sì".into() } else { "No".into() }
+    if b { tr!("Sì", "Yes").into() } else { "No".into() }
 }
 
 fn truncate(s: &str, n: usize) -> String {
@@ -2535,10 +2614,10 @@ fn convert_dest(src: &Path, kind: Kind) -> PathBuf {
 
 fn format_hint(k: Kind) -> &'static str {
     match k {
-        Kind::Zip => "Compatibile con tutti i sistemi. Password AES-256.",
-        Kind::SevenZ => "Compressione migliore (LZMA2), archivio solido e cifratura dei nomi.",
-        Kind::Tar => "Raccoglie i file senza comprimerli (Linux, macOS).",
-        Kind::TarGz => "Formato tipico di Linux e macOS, compresso con gzip.",
+        Kind::Zip => tr!("Compatibile con tutti i sistemi. Password AES-256.", "Works on every system. AES-256 passwords."),
+        Kind::SevenZ => tr!("Compressione migliore (LZMA2), archivio solido e cifratura dei nomi.", "Best compression (LZMA2), solid archives and encrypted names."),
+        Kind::Tar => tr!("Raccoglie i file senza comprimerli (Linux, macOS).", "Bundles files without compressing them (Linux, macOS)."),
+        Kind::TarGz => tr!("Formato tipico di Linux e macOS, compresso con gzip.", "Common on Linux and macOS, compressed with gzip."),
         _ => "",
     }
 }
@@ -2549,7 +2628,7 @@ fn dict_label(mb: u64) -> String {
 
 fn type_label(name: &str, is_dir: bool, is_archive: bool) -> String {
     if is_dir {
-        return "Cartella".into();
+        return tr!("Cartella", "Folder").into();
     }
     let lower = name.to_lowercase();
     if is_archive {
@@ -2558,7 +2637,7 @@ fn type_label(name: &str, is_dir: bool, is_archive: bool) -> String {
         } else {
             lower.rsplit('.').next().unwrap_or("").to_uppercase()
         };
-        return format!("Archivio {k}");
+        return trf!("Archivio {k}", "{k} archive");
     }
     match name.rsplit_once('.') {
         Some((_, e)) if !e.is_empty() && e.len() <= 8 => format!("File {}", e.to_uppercase()),
@@ -2621,9 +2700,9 @@ fn places() -> Vec<(Icon, String, PathBuf)> {
     };
     push(Icon::Home, "Home", dirs::home_dir());
     push(Icon::Desktop, "Desktop", dirs::desktop_dir());
-    push(Icon::Documents, "Documenti", dirs::document_dir());
+    push(Icon::Documents, tr!("Documenti", "Documents"), dirs::document_dir());
     push(Icon::Download, "Download", dirs::download_dir());
-    push(Icon::Pictures, "Immagini", dirs::picture_dir());
+    push(Icon::Pictures, tr!("Immagini", "Pictures"), dirs::picture_dir());
     v
 }
 

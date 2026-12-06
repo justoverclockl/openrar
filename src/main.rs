@@ -1,8 +1,11 @@
 #![cfg_attr(all(not(debug_assertions), windows), windows_subsystem = "windows")]
 //! OpenRar – a fast, modern archive manager.
 
+#[macro_use]
+mod i18n;
 mod app;
 mod archive;
+mod shell;
 mod theme;
 mod tree;
 
@@ -10,23 +13,25 @@ use std::path::PathBuf;
 
 fn usage() -> &'static str {
     "OpenRar\n\n\
-     Uso: openrar [archivio o cartella]\n\
-     \x20     openrar --extract-here <archivio>\n\
+     Usage: openrar [archive or folder]\n\
+     \x20     openrar --extract-here <archive>\n\
      \x20     openrar --add <file...>\n\
+     \x20     openrar --zip <file...>\n\
+     \x20     openrar --lang <it|en>\n\
      \x20     openrar --screenshot <file.png>\n\
-     \x20     openrar --write-icons <cartella>\n"
+     \x20     openrar --write-icons <folder>\n"
 }
 
 fn main() {
-    let mut start = app::Startup { open: None, add: Vec::new(), extract_here: None, screenshot: None };
+    let mut start = app::Startup { open: None, add: Vec::new(), zip: Vec::new(), extract_here: Vec::new(), screenshot: None, lang: None };
     let mut args = std::env::args_os().skip(1);
     while let Some(a) = args.next() {
         match a.to_str() {
             Some("--screenshot") => start.screenshot = args.next().map(PathBuf::from),
-            Some("--extract-here") => start.extract_here = args.next().map(PathBuf::from),
-            Some("--add") => {
-                start.add.extend(args.by_ref().map(PathBuf::from));
-            }
+            Some("--lang") => start.lang = args.next().map(|s| s.to_string_lossy().to_string()),
+            Some("--extract-here") => start.extract_here.extend(args.by_ref().map(PathBuf::from)),
+            Some("--add") => start.add.extend(args.by_ref().map(PathBuf::from)),
+            Some("--zip") => start.zip.extend(args.by_ref().map(PathBuf::from)),
             Some("--write-icons") => {
                 let dir = args.next().map(PathBuf::from).unwrap_or_else(|| PathBuf::from("assets"));
                 if let Err(e) = write_icons(&dir) {
@@ -51,6 +56,18 @@ fn main() {
         }
     }
     let shot = start.screenshot.is_some();
+
+    // Explorer starts one OpenRar per selected item: the first one gathers them all.
+    if !shot {
+        for (mode, list) in [("add", &mut start.add), ("zip", &mut start.zip), ("extract", &mut start.extract_here)] {
+            if !list.is_empty() {
+                match shell::gather(mode, std::mem::take(list)) {
+                    Some(all) => *list = all,
+                    None => return,
+                }
+            }
+        }
+    }
 
     let icon = {
         let size = 128;
@@ -102,6 +119,6 @@ fn write_icons(dir: &std::path::Path) -> Result<(), String> {
     }
     let f = std::fs::File::create(dir.join("icon.ico")).map_err(|e| e.to_string())?;
     image::codecs::ico::IcoEncoder::new(f).encode_images(&frames).map_err(|e| e.to_string())?;
-    println!("Icone scritte in {}", dir.display());
+    println!("Icons written to {}", dir.display());
     Ok(())
 }

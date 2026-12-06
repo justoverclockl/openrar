@@ -166,9 +166,9 @@ pub enum ArcError {
 impl fmt::Display for ArcError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            ArcError::NeedPassword => write!(f, "L'archivio è protetto: serve la password."),
-            ArcError::BadPassword => write!(f, "Password errata, oppure l'archivio è danneggiato."),
-            ArcError::Cancelled => write!(f, "Operazione annullata."),
+            ArcError::NeedPassword => f.write_str(tr!("L'archivio è protetto: serve la password.", "The archive is protected: a password is needed.")),
+            ArcError::BadPassword => f.write_str(tr!("Password errata, oppure l'archivio è danneggiato.", "Wrong password, or the archive is damaged.")),
+            ArcError::Cancelled => f.write_str(tr!("Operazione annullata.", "Operation cancelled.")),
             ArcError::Msg(m) => write!(f, "{m}"),
         }
     }
@@ -179,7 +179,7 @@ impl From<io::Error> for ArcError {
         if e.to_string().contains(CANCEL_MARK) {
             ArcError::Cancelled
         } else {
-            ArcError::Msg(format!("Errore di lettura/scrittura: {e}"))
+            ArcError::Msg(trf!("Errore di lettura/scrittura: {e}", "Read/write error: {e}"))
         }
     }
 }
@@ -196,7 +196,7 @@ impl From<zip::result::ZipError> for ArcError {
                 if s.contains(CANCEL_MARK) {
                     ArcError::Cancelled
                 } else {
-                    ArcError::Msg(format!("Archivio ZIP non valido: {s}"))
+                    ArcError::Msg(trf!("Archivio ZIP non valido: {s}", "Invalid ZIP archive: {s}"))
                 }
             }
         }
@@ -221,7 +221,7 @@ fn sevenz_err(e: sevenz_rust::Error, had_password: bool) -> ArcError {
             } else if !had_password && s.to_lowercase().contains("password") {
                 ArcError::NeedPassword
             } else {
-                ArcError::Msg(format!("Archivio 7Z non valido: {s}"))
+                ArcError::Msg(trf!("Archivio 7Z non valido: {s}", "Invalid 7Z archive: {s}"))
             }
         }
     }
@@ -233,13 +233,13 @@ fn rar_err(e: unrar::error::UnrarError, had_password: bool) -> ArcError {
         Code::MissingPassword => ArcError::NeedPassword,
         Code::BadPassword => ArcError::BadPassword,
         Code::BadData if had_password => ArcError::BadPassword,
-        Code::BadData => ArcError::Msg("Dati danneggiati (errore CRC) nell'archivio RAR.".into()),
-        Code::BadArchive | Code::UnknownFormat => ArcError::Msg("Archivio RAR non valido o danneggiato.".into()),
-        Code::EOpen => ArcError::Msg("Impossibile aprire l'archivio (o un suo volume).".into()),
-        Code::ECreate => ArcError::Msg("Impossibile creare un file di destinazione.".into()),
-        Code::EWrite => ArcError::Msg("Errore di scrittura sul disco.".into()),
-        Code::NoMemory => ArcError::Msg("Memoria insufficiente.".into()),
-        c => ArcError::Msg(format!("Errore RAR: {c:?}")),
+        Code::BadData => ArcError::Msg(tr!("Dati danneggiati (errore CRC) nell'archivio RAR.", "Damaged data (CRC error) in the RAR archive.").into()),
+        Code::BadArchive | Code::UnknownFormat => ArcError::Msg(tr!("Archivio RAR non valido o danneggiato.", "Invalid or damaged RAR archive.").into()),
+        Code::EOpen => ArcError::Msg(tr!("Impossibile aprire l'archivio (o un suo volume).", "Couldn't open the archive (or one of its volumes).").into()),
+        Code::ECreate => ArcError::Msg(tr!("Impossibile creare un file di destinazione.", "Couldn't create a destination file.").into()),
+        Code::EWrite => ArcError::Msg(tr!("Errore di scrittura sul disco.", "Disk write error.").into()),
+        Code::NoMemory => ArcError::Msg(tr!("Memoria insufficiente.", "Not enough memory.").into()),
+        c => ArcError::Msg(trf!("Errore RAR: {c:?}", "RAR error: {c:?}")),
     }
 }
 
@@ -433,7 +433,7 @@ fn norm(name: &str) -> String {
 // ---------------------------------------------------------------------------
 
 pub fn list(path: &Path, password: Option<&str>) -> Result<Listing, ArcError> {
-    let kind = detect(path).ok_or_else(|| ArcError::Msg("Formato di archivio non riconosciuto.".into()))?;
+    let kind = detect(path).ok_or_else(|| ArcError::Msg(tr!("Formato di archivio non riconosciuto.", "Unrecognised archive format.").into()))?;
     let archive_size = fs::metadata(path).map(|m| m.len()).unwrap_or(0);
     let mut listing = Listing {
         kind,
@@ -730,7 +730,7 @@ fn sanitize_component(c: &str) -> String {
 }
 
 pub fn extract(path: &Path, opts: &ExtractOptions, policy: &mut OverwritePolicy, p: &Progress) -> Result<Report, ArcError> {
-    let kind = detect(path).ok_or_else(|| ArcError::Msg("Formato di archivio non riconosciuto.".into()))?;
+    let kind = detect(path).ok_or_else(|| ArcError::Msg(tr!("Formato di archivio non riconosciuto.", "Unrecognised archive format.").into()))?;
     fs::create_dir_all(&opts.dest)?;
     let mut report = Report { output: Some(opts.dest.clone()), ..Default::default() };
     let pw = opts.password.clone();
@@ -988,7 +988,7 @@ fn extract_zip(
         .map_init(
             || File::open(path).ok().and_then(|f| zip::ZipArchive::new(BufReader::new(f)).ok()),
             |za, job| {
-                let za = za.as_mut().ok_or_else(|| ArcError::Msg("Impossibile riaprire l'archivio.".into()))?;
+                let za = za.as_mut().ok_or_else(|| ArcError::Msg(tr!("Impossibile riaprire l'archivio.", "Couldn't reopen the archive.").into()))?;
                 if p.is_cancelled() {
                     return Err(ArcError::Cancelled);
                 }
@@ -1040,7 +1040,7 @@ fn extract_zip(
 // ---------------------------------------------------------------------------
 
 pub fn test(path: &Path, password: Option<&str>, p: &Progress) -> Result<Report, ArcError> {
-    let kind = detect(path).ok_or_else(|| ArcError::Msg("Formato di archivio non riconosciuto.".into()))?;
+    let kind = detect(path).ok_or_else(|| ArcError::Msg(tr!("Formato di archivio non riconosciuto.", "Unrecognised archive format.").into()))?;
     let listing = list(path, password)?;
     p.set_total(listing.total_size());
     let mut report = Report::default();
@@ -1055,7 +1055,7 @@ pub fn test(path: &Path, password: Option<&str>, p: &Progress) -> Result<Report,
                 .map_init(
                     || File::open(path).ok().and_then(|f| zip::ZipArchive::new(BufReader::new(f)).ok()),
                     |za, i| {
-                        let za = za.as_mut().ok_or_else(|| ArcError::Msg("Impossibile riaprire l'archivio.".into()))?;
+                        let za = za.as_mut().ok_or_else(|| ArcError::Msg(tr!("Impossibile riaprire l'archivio.", "Couldn't reopen the archive.").into()))?;
                         p.check()?;
                         let enc = za.by_index_raw(i)?.encrypted();
                         let mut f = match (password, enc) {
@@ -1113,7 +1113,7 @@ pub fn test(path: &Path, password: Option<&str>, p: &Progress) -> Result<Report,
                     p.add(n as u64);
                 }
                 if entry.has_crc && h.finalize() != entry.crc as u32 {
-                    errors.push(format!("{}: errore CRC", entry.name));
+                    errors.push(trf!("{}: errore CRC", "{}: CRC error", entry.name));
                 } else {
                     report.files += 1;
                     report.bytes += entry.size;
@@ -1210,6 +1210,13 @@ pub fn test(path: &Path, password: Option<&str>, p: &Progress) -> Result<Report,
 /// The six compression levels of the original (MECHANICS.md):
 /// Memorizzazione, Più veloce, Veloce, Normale, Buono, Migliore.
 pub const LEVEL_NAMES: [&str; 6] = ["Memorizzazione", "Più veloce", "Veloce", "Normale", "Buono", "Migliore"];
+pub const LEVEL_NAMES_EN: [&str; 6] = ["Store", "Fastest", "Fast", "Normal", "Good", "Best"];
+
+/// The name of a compression level (0-5) in the current language.
+pub fn level_name(i: usize) -> &'static str {
+    let i = i.min(5);
+    if crate::i18n::en() { LEVEL_NAMES_EN[i] } else { LEVEL_NAMES[i] }
+}
 pub const DEFAULT_LEVEL: usize = 3;
 pub const DEFAULT_DICT_MB: u64 = 32;
 pub const DICT_CHOICES_MB: [u64; 11] = [1, 2, 4, 8, 16, 32, 64, 128, 256, 512, 1024];
@@ -1281,7 +1288,7 @@ pub fn collect_items(sources: &[PathBuf], prefix: &str, exclude: Option<&Path>) 
     for src in sources {
         let base = src.parent().map(Path::to_path_buf).unwrap_or_default();
         for e in walkdir::WalkDir::new(src).follow_links(false) {
-            let e = e.map_err(|e| ArcError::Msg(format!("Impossibile leggere {}: {e}", src.display())))?;
+            let e = e.map_err(|e| ArcError::Msg(trf!("Impossibile leggere {}: {e}", "Couldn't read {}: {e}", src.display())))?;
             let abs = e.path().to_path_buf();
             if let Some(ex) = &exclude {
                 if abs.canonicalize().ok().as_ref() == Some(ex) {
@@ -1326,7 +1333,7 @@ fn finish_temp(tmp: &Path, dest: &Path) -> Result<(), ArcError> {
 pub fn create(sources: &[PathBuf], dest: &Path, opts: &CreateOptions, p: &Progress) -> Result<Report, ArcError> {
     let items = collect_items(sources, "", Some(dest))?;
     if items.is_empty() {
-        return Err(ArcError::Msg("Nessun file da archiviare.".into()));
+        return Err(ArcError::Msg(tr!("Nessun file da archiviare.", "No files to archive.").into()));
     }
     p.set_total(items.iter().map(|i| i.size).sum());
     let tmp = temp_sibling(dest);
@@ -1350,7 +1357,7 @@ pub fn create(sources: &[PathBuf], dest: &Path, opts: &CreateOptions, p: &Progre
 fn after_write(dest: &Path, sources: &[PathBuf], opts: &CreateOptions, p: &Progress, report: &mut Report) -> Result<(), ArcError> {
     if opts.test_after {
         p.done.store(0, Ordering::Relaxed);
-        p.set_current("Verifica dell'archivio…");
+        p.set_current(tr!("Verifica dell'archivio…", "Testing the archive…"));
         let t = test(dest, opts.password.as_deref(), p)?;
         report.errors.extend(t.errors);
     }
@@ -1373,7 +1380,7 @@ fn write_new(items: &[Item], keep: &[String], keep_from: Option<&Path>, out: &Pa
         Kind::Zip => write_zip(items, keep, keep_from, out, opts, p),
         Kind::SevenZ => write_7z(items, out, opts, p),
         Kind::Tar | Kind::TarGz => write_tar(items, keep, keep_from, out, opts, p),
-        _ => Err(ArcError::Msg(format!("OpenRar non può creare archivi {}.", opts.kind.label()))),
+        _ => Err(ArcError::Msg(trf!("OpenRar non può creare archivi {}.", "OpenRar can't create {} archives.", opts.kind.label()))),
     }
 }
 
@@ -1515,7 +1522,7 @@ fn write_7z(items: &[Item], out: &Path, opts: &CreateOptions, p: &Progress) -> R
             .iter()
             .map(|it| sevenz_rust::SourceReader::new(LazyFile { path: it.abs.clone(), file: None, p: p.clone() }))
             .collect();
-        p.set_current("Compressione solida…");
+        p.set_current(tr!("Compressione solida…", "Solid compression…"));
         sz.push_archive_entries(entries, sevenz_rust::SeqReader::new(readers)).map_err(to_err)?;
         p.files.fetch_add(full.len() as u64, Ordering::Relaxed);
     } else {
@@ -1583,10 +1590,10 @@ fn write_tar(items: &[Item], keep: &[String], keep_from: Option<&Path>, out: &Pa
 /// Add files into an open archive (replacing entries with the same name), placing
 /// them in the archive folder `into`.
 pub fn add_to(archive: &Path, sources: &[PathBuf], into: &str, opts: &CreateOptions, p: &Progress) -> Result<Report, ArcError> {
-    let kind = detect(archive).ok_or_else(|| ArcError::Msg("Formato di archivio non riconosciuto.".into()))?;
+    let kind = detect(archive).ok_or_else(|| ArcError::Msg(tr!("Formato di archivio non riconosciuto.", "Unrecognised archive format.").into()))?;
     if !kind.can_modify() {
-        return Err(ArcError::Msg(format!(
-            "Gli archivi {} non si possono modificare. Usa «Converti» per trasformarlo in ZIP.",
+        return Err(ArcError::Msg(trf!(
+            "Gli archivi {} non si possono modificare. Usa «Converti» per trasformarlo in ZIP.", "{} archives can't be changed. Use “Convert” to turn it into a ZIP.",
             kind.label()
         )));
     }
@@ -1620,10 +1627,10 @@ pub fn add_to(archive: &Path, sources: &[PathBuf], into: &str, opts: &CreateOpti
 
 /// Delete entries (folders delete their subtree) from a ZIP or TAR archive.
 pub fn delete(archive: &Path, paths: &[String], p: &Progress) -> Result<Report, ArcError> {
-    let kind = detect(archive).ok_or_else(|| ArcError::Msg("Formato di archivio non riconosciuto.".into()))?;
+    let kind = detect(archive).ok_or_else(|| ArcError::Msg(tr!("Formato di archivio non riconosciuto.", "Unrecognised archive format.").into()))?;
     if !kind.can_modify() {
-        return Err(ArcError::Msg(format!(
-            "Non si possono eliminare file da un archivio {}. Usa «Converti» per trasformarlo in ZIP.",
+        return Err(ArcError::Msg(trf!(
+            "Non si possono eliminare file da un archivio {}. Usa «Converti» per trasformarlo in ZIP.", "Files can't be deleted from a {} archive. Use “Convert” to turn it into a ZIP.",
             kind.label()
         )));
     }

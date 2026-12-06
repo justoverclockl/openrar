@@ -111,11 +111,12 @@ jobs:
           body: |
             ## Download
 
-            | Sistema | File |
+            | System | File |
             |---|---|
-            | **Windows 10/11** (64 bit) | `OpenRar-…-windows-x64-setup.exe` (installer) oppure `…-portable.zip` |
-            | **macOS 11+** (Apple Silicon e Intel) | `OpenRar-…-macos-universal.dmg` |
+            | **Windows 10/11** (64-bit) | `OpenRar-…-windows-x64-setup.exe` (installer) or `…-portable.zip` |
+            | **macOS 11+** (Apple Silicon and Intel) | `OpenRar-…-macos-universal.dmg` |
             | **Ubuntu / Debian** | `openrar_…_amd64.deb` (`sudo apt install ./openrar_…_amd64.deb`) |
-            | **Altre distribuzioni Linux** | `OpenRar-…-linux-x64.tar.gz` |
+            | **Other Linux distributions** | `OpenRar-…-linux-x64.tar.gz` |
 
-            Su macOS l'app non è firmata da Apple: la prima volta aprila con clic destro → **Apri**.
+            The macOS app isn't signed by Apple: the first time, right-click it and choose **Open**.
+            The interface is in English and Italian (IT/EN button in the top bar).

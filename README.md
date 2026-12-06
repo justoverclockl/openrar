@@ -1,74 +1,89 @@
 # OpenRar
 
-Gestore di archivi veloce e moderno, scritto in Rust. Funziona su Windows, macOS e Linux (Ubuntu).
+A fast, modern archive manager written in Rust, for Windows, macOS and Linux (Ubuntu).
+The interface is available in English and Italian.
 
 ![OpenRar](docs/screenshot.png)
 
-- **Apre ed estrae**: ZIP, 7Z, RAR (fino a RAR 7), TAR, TAR.GZ, GZ
-- **Crea**: ZIP, 7Z, TAR, TAR.GZ, con 6 livelli di compressione, dizionario (7Z), archivio solido (7Z)
-- **Password**: AES-256 per ZIP e 7Z (in 7Z anche i nomi dei file possono essere cifrati)
-- **Veloce**: compressione, estrazione e verifica in parallelo su tutti i core del processore
-- Verifica degli archivi, conversione tra formati, aggiunta ed eliminazione di file (ZIP e TAR)
-- Interfaccia chiara o scura, trascina e rilascia, ricerca, archivi recenti
-- In Windows: "Estrai qui" e "Aggiungi ad archivio" nel menu del tasto destro
+- **Opens and extracts**: ZIP, 7Z, RAR (up to RAR 7), TAR, TAR.GZ, GZ
+- **Creates**: ZIP, 7Z, TAR, TAR.GZ, with 6 compression levels, dictionary size (7Z) and solid archives (7Z)
+- **Passwords**: AES-256 for ZIP and 7Z (7Z can encrypt file names too)
+- **Fast**: compression, extraction and testing run in parallel on every CPU core
+- Archive testing, conversion between formats, adding and deleting files (ZIP and TAR)
+- Light and dark themes, drag and drop, search, recent archives
+- Windows right-click menu: "Add to archive…", "Compress to ZIP" and "Extract here"
 
-## Scaricare
+## Download
 
-Gli installer sono nella pagina **[Releases](https://github.com/justoverclockl/openrar/releases)**:
+Installers are on the **[Releases](https://github.com/justoverclockl/openrar/releases)** page:
 
-| Sistema | File |
+| System | File |
 |---|---|
-| Windows 10/11 (64 bit) | `OpenRar-<versione>-windows-x64-setup.exe` oppure la versione portatile `.zip` |
-| macOS 11 o successivo (Apple Silicon e Intel) | `OpenRar-<versione>-macos-universal.dmg` |
-| Ubuntu / Debian | `openrar_<versione>_amd64.deb` → `sudo apt install ./openrar_<versione>_amd64.deb` |
-| Altre distribuzioni Linux | `OpenRar-<versione>-linux-x64.tar.gz` |
+| Windows 10/11 (64-bit) | `OpenRar-<version>-windows-x64-setup.exe`, or the portable `.zip` |
+| macOS 11 or later (Apple Silicon and Intel) | `OpenRar-<version>-macos-universal.dmg` |
+| Ubuntu / Debian | `openrar_<version>_amd64.deb` → `sudo apt install ./openrar_<version>_amd64.deb` |
+| Other Linux distributions | `OpenRar-<version>-linux-x64.tar.gz` |
 
-L'app per macOS non è firmata con un certificato Apple: la prima volta aprila con clic destro → **Apri**.
+The macOS app isn't signed with an Apple certificate: the first time, right-click it and choose **Open**.
 
-## Pubblicare una nuova versione
+## Right-click menu on Windows
 
-1. Cambia `version` in `Cargo.toml` (per esempio `1.0.1`).
-2. Crea e invia un tag con lo stesso numero:
+The installer adds the entries for every user. The portable version adds them for the current
+user the first time it runs; you can turn them off in **About** (the ⓘ button). On Windows 11
+they appear under **Show more options**.
+
+## Language
+
+OpenRar follows the system language (Italian on Italian systems, English otherwise).
+The **IT / EN** button in the top bar switches it, and the choice is remembered.
+
+## Publishing a new version
+
+1. Change `version` in `Cargo.toml` (for example `1.0.1`).
+2. Create and push a tag with the same number:
    ```
    git commit -am "OpenRar 1.0.1"
    git tag v1.0.1
    git push origin main --tags
    ```
-3. GitHub Actions compila Windows, macOS e Ubuntu e pubblica gli installer nella pagina Releases
-   (circa 15 minuti).
+3. GitHub Actions builds Windows, macOS and Ubuntu and publishes the installers on the Releases
+   page (about 15–20 minutes).
 
-## Compilare da soli
+## Building it yourself
 
-Serve [Rust](https://rustup.rs) (e su Windows Visual Studio con gli strumenti C++).
+You need [Rust](https://rustup.rs) (on Windows, Visual Studio with the C++ tools).
 
 ```
 cargo build --release
 ```
 
-Su Ubuntu servono prima: `sudo apt install build-essential libgtk-3-dev libxkbcommon-dev`.
+On Ubuntu, install first: `sudo apt install build-essential libgtk-3-dev libxkbcommon-dev`.
 
-Installer:
+Installers:
 - Windows: `makensis installer\windows\openrar.nsi` ([NSIS](https://nsis.sourceforge.io)) → `dist\`
 - macOS: `bash installer/macos/make-dmg.sh 1.0.0` → `dist/`
 - Ubuntu: `cargo install cargo-deb && cargo deb` → `target/debian/`
 
-Opzioni da riga di comando:
+Command line:
 
 ```
-openrar [archivio o cartella]       apre un archivio o una cartella
-openrar --extract-here <archivio>   estrae accanto all'archivio, in una cartella con il suo nome
-openrar --add <file...>             apre la finestra "Crea archivio" con questi file
-openrar --screenshot <file.png>     salva un'immagine della finestra ed esce
-openrar --write-icons <cartella>    rigenera le icone in assets/
+openrar [archive or folder]       open an archive or a folder
+openrar --extract-here <archive>  extract next to the archive, into a folder named after it
+openrar --add <files...>          open the "create archive" window with these files
+openrar --zip <files...>          compress straight to a ZIP next to the files
+openrar --lang <it|en>            choose the language
+openrar --screenshot <file.png>   save a picture of the window and quit
+openrar --write-icons <folder>    regenerate the icons in assets/
 ```
 
-## Limiti
+## Limits
 
-- I file RAR si possono aprire, verificare ed estrarre, ma non creare: la compressione RAR è
-  proprietaria. Usa "Converti" per trasformarli in ZIP o 7Z.
-- Aggiungere o eliminare file dentro un archivio esistente è possibile per ZIP e TAR; per 7Z e RAR
-  usa "Converti".
+- RAR archives can be opened, tested and extracted, but not created: RAR compression is
+  proprietary. Use "Convert" to turn them into ZIP or 7Z.
+- Files can be added to or deleted from existing ZIP and TAR archives; for 7Z and RAR use "Convert".
+- On macOS, double-clicking an archive in Finder doesn't open it yet: drag it onto the window
+  or open it from OpenRar.
 
-## Licenza
+## License
 
-MIT. La lettura dei RAR usa la libreria gratuita UnRAR di Alexander Roshal (vedi `LICENSE`).
+MIT. RAR files are read with the free UnRAR library by Alexander Roshal (see `LICENSE`).
